@@ -85,7 +85,8 @@ local settings = {
     chaseCam = true,       -- Parry chase: ALWAYS on (not a menu switch any more): the camera locks onto the target
     chaseUnblock = false,  -- Parry chase: false = starts right away (even while blocking); true = starts once you let go of block
     camTurnSpeed = 12,     -- (v108) how fast the camera turns when the script takes it over (higher = snappier, 60 = instant)
-    antiKickMultis = 3,    -- (v122) Anti-kick: how many multis it does per kick, then it stops (1-10)
+    oppPK = false,         -- (v123) show opponents' parries / kicks left over their heads (estimate)
+    antiKickMultis = 3,   -- (v122) Anti-kick: how many multis it does per kick, then it stops (1-10)
     chaseInstant = false, -- (v114) Parry chase: ON = cut your parry animation short and chase INSTANTLY (old, blatant way)
     chaseDelay = 0,      -- (v105) extra wait (ms) after the parry before the chase starts. (v107) 0: the parry animation itself is the cooldown
     zigAngle = 50,         -- Stun evade: how wide the zig-zag swings, in degrees (lower = farther away, easier to follow)
@@ -4140,9 +4141,153 @@ track(task.spawn(function()
 end))
 
 ------------------------------------------------------------------------
+-- (v123) OPPONENT PARRIES / KICKS (from Comp Intel): a small tag over every other player's head showing
+-- how many parries (max 5) and kicks (max 3) they have left. These are ESTIMATES (only their own computer
+-- knows the real numbers): every parry / kick animation we see = -1, a parry that stuns someone near them
+-- gives 1 back, and they refill with the game's timers - parries +1 every 5s (not while blocking), kicks
+-- +1 every 2s while they keep blocking (starting 1s in). Respawn = full. "+1 in" = next refill.
+------------------------------------------------------------------------
+do
+    local PK = { data = {}, MAXP = 5, MAXK = 3 }
+    AP.PK = PK
+    local function get(plr)
+        local d = PK.data[plr]
+        if not d then
+            d = { p = PK.MAXP, k = PK.MAXK, pNext = nil, kNext = nil, parryT = nil, blockSince = nil }
+            PK.data[plr] = d
+        end
+        return d
+    end
+    local function isBlocking(char)
+        local g = char and char:FindFirstChild("Block")
+        if g and g:IsA("NumberValue") then return true end
+        local okB, blk = pcall(AP.scanGuard, char)
+        return okB and blk == true
+    end
+    local function hookChar(plr, char)
+        local d = get(plr)
+        d.p, d.k, d.pNext, d.kNext, d.parryT, d.blockSince = PK.MAXP, PK.MAXK, nil, nil, nil, nil -- respawn = full
+        local hum = char:WaitForChild("Humanoid", 10)
+        local animator = hum and hum:WaitForChild("Animator", 10)
+        if not animator then return end
+        track(animator.AnimationPlayed:Connect(function(t)
+            local ok, id = pcall(function() return string.match(t.Animation.AnimationId, "%d+") end)
+            if not ok or not id then return end
+            local now = os.clock()
+            if AP.PARRY_ANIM[id] then
+                d.p = math.max(0, d.p - 1)
+                d.parryT = now
+                d.pNext = now + 5
+            elseif id == KICK_ID or (AP.KICK_IDS and AP.KICK_IDS[id]) then
+                d.k = math.max(0, d.k - 1)
+            elseif STUN_ANIM_IDS[id] then
+                -- someone got stunned: a parry from a player near them in the last second worked -> +1 back
+                local sh = char:FindFirstChild("HumanoidRootPart")
+                if sh then
+                    for op, od in pairs(PK.data) do
+                        if op ~= plr and od.parryT and now - od.parryT < 1.0 then
+                            local oh = op.Character and op.Character:FindFirstChild("HumanoidRootPart")
+                            if oh and (oh.Position - sh.Position).Magnitude < 20 then
+                                od.p = math.min(PK.MAXP, od.p + 1)
+                                od.parryT = nil
+                            end
+                        end
+                    end
+                end
+            end
+        end))
+    end
+    local function hookPlr(plr)
+        if plr == LocalPlayer then return end
+        if plr.Character then task.spawn(hookChar, plr, plr.Character) end
+        track(plr.CharacterAdded:Connect(function(c) task.spawn(hookChar, plr, c) end))
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do hookPlr(plr) end
+    track(Players.PlayerAdded:Connect(hookPlr))
+    track(Players.PlayerRemoving:Connect(function(plr) PK.data[plr] = nil end))
+
+    -- the tag over their head
+    local function tagFor(char)
+        local g = char:FindFirstChild("CompClient_PK")
+        if g then return g end
+        local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+        if not head then return nil end
+        g = Instance.new("BillboardGui")
+        g.Name = "CompClient_PK"
+        g.Adornee = head
+        g.AlwaysOnTop = true
+        g.Size = UDim2.fromOffset(150, 30)
+        g.StudsOffset = Vector3.new(0, 1.6, 0)
+        g.MaxDistance = 300
+        local l = Instance.new("TextLabel")
+        l.Name = "T"
+        l.Size = UDim2.fromScale(1, 1)
+        l.BackgroundTransparency = 1
+        l.Font = Enum.Font.GothamBold
+        l.TextSize = 13
+        l.RichText = true
+        l.TextStrokeTransparency = 0.3
+        l.TextColor3 = Color3.new(1, 1, 1)
+        l.Parent = g
+        g.Parent = char
+        return g
+    end
+    local function clearTags()
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local g = plr.Character and plr.Character:FindFirstChild("CompClient_PK")
+            if g then g:Destroy() end
+        end
+    end
+    PK.clear = clearTags
+    local acc = 0
+    track(RunService.Heartbeat:Connect(function(dt)
+        acc += dt
+        if acc < 0.1 then return end
+        acc = 0
+        local now = os.clock()
+        for plr, d in pairs(PK.data) do
+            local char = plr.Character
+            if char then
+                -- refills (the game's own timers)
+                local blocking = isBlocking(char)
+                if d.p < PK.MAXP then
+                    if blocking then d.pNext = (d.pNext or now) + 0.1      -- no parry refill while blocking
+                    elseif not d.pNext then d.pNext = now + 5
+                    elseif now >= d.pNext then d.p += 1; d.pNext = (d.p < PK.MAXP) and now + 5 or nil end
+                else
+                    d.pNext = nil
+                end
+                if blocking then d.blockSince = d.blockSince or now else d.blockSince, d.kNext = nil, nil end
+                if d.k < PK.MAXK and d.blockSince then
+                    if not d.kNext then d.kNext = d.blockSince + 1 end
+                    if now >= d.kNext then d.k += 1; d.kNext = (d.k < PK.MAXK) and now + 2 or nil end
+                end
+                -- the tag
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if settings.oppPK and hum and hum.Health > 0 and uniPicked(plr) then
+                    local g = tagFor(char)
+                    if g then
+                        local function col(n, max)
+                            if n <= 0 then return "#ff5050" elseif n < max then return "#ffd23c" end
+                            return "#5aff78"
+                        end
+                        local pIn = (d.p < PK.MAXP and d.pNext) and (" <font color=\"#aaaaaa\">+1 %.0fs</font>"):format(math.max(0, d.pNext - now)) or ""
+                        g.T.Text = ('<font color="%s">P ~%d/5</font>%s   <font color="%s">K ~%d/3</font>'):format(
+                            col(d.p, PK.MAXP), d.p, pIn, col(d.k, PK.MAXK), d.k)
+                    end
+                else
+                    local g = char:FindFirstChild("CompClient_PK")
+                    if g then g:Destroy() end
+                end
+            end
+        end
+    end))
+end
+
+------------------------------------------------------------------------
 -- UI
 ------------------------------------------------------------------------
-local parentGui = (gethui and gethui()) or game:GetService("CoreGui")
+local parentGui =(gethui and gethui()) or game:GetService("CoreGui")
 local okParent = pcall(function() local _ = parentGui.Name end)
 if not okParent then parentGui = LocalPlayer:WaitForChild("PlayerGui") end
 local old = parentGui:FindFirstChild(GUI_NAME)
@@ -4859,7 +5004,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v122"
+hint.Text = "Ctrl+H = hide  |  v123"
 hint.Parent = frame
 
 -- everything below the title lives in `content`, which stays hidden until the
@@ -5297,6 +5442,11 @@ end
 makeSwitch(1510, "ESP (through walls)", settings.esp, function(on) settings.esp = on end, "esp")
 makeSwitch(1520, "ESP outline", settings.espOutline, function(on) settings.espOutline = on end, "espOutline")
 makeSwitch(1530, "ESP bars + info", settings.espInfo, function(on) settings.espInfo = on end, "espInfo")
+-- (v123) opponents' parries / kicks left (Comp Intel style estimate) over their heads
+makeSwitch(1535, "Opponent parries / kicks", settings.oppPK, function(on)
+    settings.oppPK = on
+    if not on and AP.PK and AP.PK.clear then AP.PK.clear() end
+end, "oppPK")
 makeSwitch(1540, "ESP team check", settings.espTeamCheck, function(on) settings.espTeamCheck = on end, "espTeamCheck")
 makeWhitelist(1550, "ESP whitelist", "esp")
 -- (v108) how fast the camera turns when the script takes it over (4 = slow and smooth, 60 = instant snap)
@@ -5534,6 +5684,11 @@ do
             { "ESP team check / ESP whitelist", {
                 "Team check ON: enemies only. OFF: your team is shown too.",
                 "Whitelist: ticked players are hidden from ESP.",
+            } },
+            { "Opponent parries / kicks", {
+                "Shows a small tag over every other player's head: {{P ~4/5}} = parries left, {{K ~2/3}} = kicks left. Green = full, yellow = some used, red = none left. \"+1 3s\" = when their next parry comes back.",
+                "These are ESTIMATES (the ~): only their own computer knows the real numbers, so the script counts every parry and kick it sees and refills them with the game's timers - 1 parry every 5s (not while blocking), 1 kick every 2s while they keep blocking. A parry that stuns someone gives 1 back. Everything resets to full when they respawn. If you joined mid-fight it starts them at full.",
+                "Follows the Universal whitelist (only picked players get a tag). Hidden from everyone but you.",
             } },
             { "Camera turn speed (4-60)", {
                 "When Parry chase, Perfect trade, Auto Parry (from behind) or Stun evade turn you, the camera now turns SMOOTHLY instead of snapping. Your character still turns instantly, so moves always go out facing the right way.",
@@ -6298,6 +6453,8 @@ local function cleanup()
     settings.antiKick = false
     settings.esp = false
     if espClear then espClear() end
+    settings.oppPK = false
+    if AP.PK and AP.PK.clear then pcall(AP.PK.clear) end -- (v123) remove the parry/kick tags
     -- never leave the camera taken over when the script is stopped / re-run
     pcall(function()
         for k in pairs(AP.camOwners) do AP.camOwners[k] = nil end
