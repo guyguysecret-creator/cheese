@@ -4174,10 +4174,13 @@ do
             local ok, id = pcall(function() return string.match(t.Animation.AnimationId, "%d+") end)
             if not ok or not id then return end
             local now = os.clock()
-            if AP.PARRY_ANIM[id] then
+            if AP.PARRY_ANIM[id] or (AP.learnedParry and AP.learnedParry[id]) then
+                -- (v124) same as Comp Intel: a parry only STARTS the 5s refill timer if it isn't running already
+                -- (it used to restart it every parry), and the same animation firing twice counts once
+                if d.parryT and now - d.parryT < 0.3 then return end
                 d.p = math.max(0, d.p - 1)
                 d.parryT = now
-                d.pNext = now + 5
+                if not d.pNext then d.pNext = now + 5 end
             elseif id == KICK_ID or (AP.KICK_IDS and AP.KICK_IDS[id]) then
                 d.k = math.max(0, d.k - 1)
             elseif STUN_ANIM_IDS[id] then
@@ -4250,12 +4253,14 @@ do
             if char then
                 -- refills (the game's own timers)
                 local blocking = isBlocking(char)
-                if d.p < PK.MAXP then
-                    if blocking then d.pNext = (d.pNext or now) + 0.1      -- no parry refill while blocking
-                    elseif not d.pNext then d.pNext = now + 5
-                    elseif now >= d.pNext then d.p += 1; d.pNext = (d.p < PK.MAXP) and now + 5 or nil end
-                else
-                    d.pNext = nil
+                -- (v124) parries, exactly like Comp Intel: the timer keeps ticking every 5s; a tick that comes
+                -- while they're blocking (the server's Block value) gives nothing, but the timer doesn't freeze.
+                -- (It used to FREEZE the whole time they blocked - and you parry FROM block in this game, so
+                -- their parries almost never came back on the tag.)
+                if d.pNext and now >= d.pNext then
+                    local bv = char:FindFirstChild("Block")
+                    if not (bv and bv:IsA("NumberValue")) then d.p = math.min(PK.MAXP, d.p + 1) end
+                    d.pNext = (d.p < PK.MAXP) and (d.pNext + 5) or nil
                 end
                 if blocking then d.blockSince = d.blockSince or now else d.blockSince, d.kNext = nil, nil end
                 if d.k < PK.MAXK and d.blockSince then
@@ -5004,7 +5009,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v123"
+hint.Text = "Ctrl+H = hide  |  v124"
 hint.Parent = frame
 
 -- everything below the title lives in `content`, which stays hidden until the
