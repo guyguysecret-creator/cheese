@@ -76,22 +76,20 @@ local settings = {
     tradeAccuracy = 100,   -- %: 100 = perfect (every hit, instant, always a multi); lower = NATURAL (human-like)
     aimAssist = true,      -- Perfect trade: face them + lead your aim to where they're moving (toggle key below)
     aimAssistKey = "None", -- key that toggles Aim assist (set it in the panel)
-    chaseTeamCheck = false, -- Parry chase: ON = never chase your own team
+    teamCheck = false,     -- (v125) ONE team check for every feature: ON = never act on your own team
     parryChaseKey = "None", -- key that toggles Parry chase (set it in the panel)
     chaseStopKey = "MB2",  -- (v100) key that STOPS a running chase (default right-click)
     autoEvade = false,     -- when you get stunned: turn to face away, then a FORWARD (W) dash, faster than human timing
-    espTeamCheck = false,  -- ESP: ON = enemies only, OFF = show your team too
     kickPreUnblock = false, -- (removed in v68 - a plain dash never drops your block; kept so old configs load)
     chaseCam = true,       -- Parry chase: ALWAYS on (not a menu switch any more): the camera locks onto the target
     chaseUnblock = false,  -- Parry chase: false = starts right away (even while blocking); true = starts once you let go of block
     camTurnSpeed = 12,     -- (v108) how fast the camera turns when the script takes it over (higher = snappier, 60 = instant)
-    oppPK = false,         -- (v123) show opponents' parries / kicks left over their heads (estimate)
-    antiKickMultis = 3,   -- (v122) Anti-kick: how many multis it does per kick, then it stops (1-10)
+    kickChaseHold = false, -- (v125) chase after YOUR kick: ON = works while you keep holding block, OFF = you let go of block
+    antiKickMultis = 3,  -- (v122) Anti-kick: how many multis it does per kick, then it stops (1-10)
     chaseInstant = false, -- (v114) Parry chase: ON = cut your parry animation short and chase INSTANTLY (old, blatant way)
     chaseDelay = 0,      -- (v105) extra wait (ms) after the parry before the chase starts. (v107) 0: the parry animation itself is the cooldown
     zigAngle = 50,         -- Stun evade: how wide the zig-zag swings, in degrees (lower = farther away, easier to follow)
     parryStrict = 60,      -- Auto Parry strictness 0-100 (higher = fewer, surer parries)
-    parryTeamCheck = false, -- Auto Parry: ON = never react to teammates
     -- [UserId] = true: that player is skipped by that feature (chase / parryOnly: the ONLY ones chased / parried)
     -- ("parry" is the old skip list - no longer used, kept so old configs still load)
     whitelist = { esp = {}, parry = {}, chase = {}, parryOnly = {}, antiKickOnly = {}, universal = {} },
@@ -1432,7 +1430,7 @@ local function assessThreat(plr, myHrp, forCounter)
     elseif not parryPicked(plr) then
         return nil
     end
-    if settings.parryTeamCheck and sameTeam(plr) then return nil end
+    if settings.teamCheck and sameTeam(plr) then return nil end
     local char = plr.Character
     if not char then return nil end
     local hrp = char:FindFirstChild("HumanoidRootPart")
@@ -1980,7 +1978,8 @@ local function evadePlan(hrp)
                 local ch = plr.Character
                 local h = ch and ch:FindFirstChild("HumanoidRootPart")
                 local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-                if h and hum and hum.Health > 0 and (pass == 2 or not findStunTrack(ch)) and uniPicked(plr) then
+                if h and hum and hum.Health > 0 and (pass == 2 or not findStunTrack(ch)) and uniPicked(plr)
+                    and not (settings.teamCheck and sameTeam(plr)) then -- (v125) Team check: a teammate didn't stun you
                     local d = (h.Position - hrp.Position).Magnitude
                     if d <= 60 then
                         local since = lastAtk[plr] and (now - lastAtk[plr]) or 99
@@ -2520,7 +2519,7 @@ function AP.easeCamTo(dir, dur)
 end
 
 local chaseBusy = false
-local function startChase(plr, viaParry) -- returns true if a chase started
+local function startChase(plr, viaParry, viaKick) -- returns true if a chase started
     if chaseBusy then return false end
     chaseBusy = true
     AP.chaseStopArmed = false -- (v109) the stop key is armed only once the chase really starts
@@ -2537,7 +2536,7 @@ local function startChase(plr, viaParry) -- returns true if a chase started
 
         -- OPTION "Chase: unblock to start": with it ON the chase only begins once you have let go of block
         -- (wait a moment for you to release it; if you keep holding, no chase). OFF = start right away.
-        if settings.chaseUnblock then
+        if settings.chaseUnblock and not (viaKick and settings.kickChaseHold) then -- (v125) hold-block kick chase skips this
             local waitFrom = os.clock()
             while settings.parryChase and os.clock() - waitFrom < 1.0 do
                 local cs0 = combatStateNow()
@@ -2816,6 +2815,14 @@ local function startChase(plr, viaParry) -- returns true if a chase started
             local canSwing = remEff >= (need2 and 0 or 0.12)
             local cs = combatStateNow()
             if cs == "stunned" then break end                  -- you got hit: stop
+            -- (v125) "Kick chase: hold block" ON: after YOUR kick you can keep holding block - the chase lets go of
+            -- block for you every frame (a swing only comes out of "ignited", never "blocking"), like Anti-kick does
+            if viaKick and settings.kickChaseHold and cs == "blocking" then
+                pcall(function()
+                    saberComp:ProcessInput(true, { name = "BLOCK", inputState = Enum.UserInputState.End })
+                end)
+                cs = combatStateNow()
+            end
             -- (v111) after an evade the arrival swing goes out a little earlier (4.5 studs instead of 3.5),
             -- saving the last bit of the dash so there's stun time left for all 3 hits
             MELEE, ARRIVED = 5, ((evadedAway and not blatant) and 4.5 or 3.5)
@@ -3068,7 +3075,7 @@ do
             local allow = settings.whitelist.chase
             local allowed = ((next(allow) == nil) or allow[plr.UserId] == true) and uniPicked(plr)
             -- "Chase team check": never your own team
-            if settings.chaseTeamCheck and sameTeam(plr) then allowed = false end
+            if settings.teamCheck and sameTeam(plr) then allowed = false end
             -- enough stun left to be worth it
             local okR, rem = pcall(function() return (trk.Length - trk.TimePosition) / math.max(trk.Speed, 0.05) end)
             -- (v98) only worth chasing if at least one hit can still land inside their stun (same timing as the chase)
@@ -3098,7 +3105,7 @@ do
                     -- (v114) ...unless "Chase: instant (cut parry)" is ON: then it's cut and the chase goes at once
                     local instant = viaParry and settings.chaseInstant
                     if instant then cutParry() end
-                    if startChase(plr, viaParry and not instant) then
+                    if startChase(plr, viaParry and not instant, (not viaParry) and kickOK) then
                         parryAt, kickAt = -math.huge, -math.huge  -- count it once (only once it really started)
                     end
                     break
@@ -3457,7 +3464,7 @@ do
     local function pickAttacker(mh)
         local best, bestScore
         for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer and parryPicked(plr) and not (settings.parryTeamCheck and sameTeam(plr)) then
+            if plr ~= LocalPlayer and parryPicked(plr) and not (settings.teamCheck and sameTeam(plr)) then
                 local ch = plr.Character
                 local h = ch and ch:FindFirstChild("HumanoidRootPart")
                 local hum = ch and ch:FindFirstChildOfClass("Humanoid")
@@ -3979,7 +3986,7 @@ do
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             local hum = char and char:FindFirstChildOfClass("Humanoid")
             if plr ~= LocalPlayer and hrp and hum and hum.Health > 0
-                and (not settings.espTeamCheck or not sameTeam(plr)) and not inWhitelist("esp", plr) and uniPicked(plr) then
+                and (not settings.teamCheck or not sameTeam(plr)) and not inWhitelist("esp", plr) and uniPicked(plr) then
                 list[#list + 1] = { plr = plr, char = char, hrp = hrp, hum = hum,
                     d = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0 }
             end
@@ -4139,155 +4146,6 @@ track(task.spawn(function()
         end
     end
 end))
-
-------------------------------------------------------------------------
--- (v123) OPPONENT PARRIES / KICKS (from Comp Intel): a small tag over every other player's head showing
--- how many parries (max 5) and kicks (max 3) they have left. These are ESTIMATES (only their own computer
--- knows the real numbers): every parry / kick animation we see = -1, a parry that stuns someone near them
--- gives 1 back, and they refill with the game's timers - parries +1 every 5s (not while blocking), kicks
--- +1 every 2s while they keep blocking (starting 1s in). Respawn = full. "+1 in" = next refill.
-------------------------------------------------------------------------
-do
-    local PK = { data = {}, MAXP = 5, MAXK = 3 }
-    AP.PK = PK
-    local function get(plr)
-        local d = PK.data[plr]
-        if not d then
-            d = { p = PK.MAXP, k = PK.MAXK, pNext = nil, kNext = nil, parryT = nil, blockSince = nil }
-            PK.data[plr] = d
-        end
-        return d
-    end
-    local function isBlocking(char)
-        local g = char and char:FindFirstChild("Block")
-        if g and g:IsA("NumberValue") then return true end
-        local okB, blk = pcall(AP.scanGuard, char)
-        return okB and blk == true
-    end
-    local function hookChar(plr, char)
-        local d = get(plr)
-        d.p, d.k, d.pNext, d.kNext, d.parryT, d.blockSince = PK.MAXP, PK.MAXK, nil, nil, nil, nil -- respawn = full
-        local hum = char:WaitForChild("Humanoid", 10)
-        local animator = hum and hum:WaitForChild("Animator", 10)
-        if not animator then return end
-        track(animator.AnimationPlayed:Connect(function(t)
-            local ok, id = pcall(function() return string.match(t.Animation.AnimationId, "%d+") end)
-            if not ok or not id then return end
-            local now = os.clock()
-            if AP.PARRY_ANIM[id] or (AP.learnedParry and AP.learnedParry[id]) then
-                -- (v124) same as Comp Intel: a parry only STARTS the 5s refill timer if it isn't running already
-                -- (it used to restart it every parry), and the same animation firing twice counts once
-                if d.parryT and now - d.parryT < 0.3 then return end
-                d.p = math.max(0, d.p - 1)
-                d.parryT = now
-                if not d.pNext then d.pNext = now + 5 end
-            elseif id == KICK_ID or (AP.KICK_IDS and AP.KICK_IDS[id]) then
-                d.k = math.max(0, d.k - 1)
-            elseif STUN_ANIM_IDS[id] then
-                -- someone got stunned: a parry from a player near them in the last second worked -> +1 back
-                local sh = char:FindFirstChild("HumanoidRootPart")
-                if sh then
-                    for op, od in pairs(PK.data) do
-                        if op ~= plr and od.parryT and now - od.parryT < 1.0 then
-                            local oh = op.Character and op.Character:FindFirstChild("HumanoidRootPart")
-                            if oh and (oh.Position - sh.Position).Magnitude < 20 then
-                                od.p = math.min(PK.MAXP, od.p + 1)
-                                od.parryT = nil
-                            end
-                        end
-                    end
-                end
-            end
-        end))
-    end
-    local function hookPlr(plr)
-        if plr == LocalPlayer then return end
-        if plr.Character then task.spawn(hookChar, plr, plr.Character) end
-        track(plr.CharacterAdded:Connect(function(c) task.spawn(hookChar, plr, c) end))
-    end
-    for _, plr in ipairs(Players:GetPlayers()) do hookPlr(plr) end
-    track(Players.PlayerAdded:Connect(hookPlr))
-    track(Players.PlayerRemoving:Connect(function(plr) PK.data[plr] = nil end))
-
-    -- the tag over their head
-    local function tagFor(char)
-        local g = char:FindFirstChild("CompClient_PK")
-        if g then return g end
-        local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
-        if not head then return nil end
-        g = Instance.new("BillboardGui")
-        g.Name = "CompClient_PK"
-        g.Adornee = head
-        g.AlwaysOnTop = true
-        g.Size = UDim2.fromOffset(150, 30)
-        g.StudsOffset = Vector3.new(0, 1.6, 0)
-        g.MaxDistance = 300
-        local l = Instance.new("TextLabel")
-        l.Name = "T"
-        l.Size = UDim2.fromScale(1, 1)
-        l.BackgroundTransparency = 1
-        l.Font = Enum.Font.GothamBold
-        l.TextSize = 13
-        l.RichText = true
-        l.TextStrokeTransparency = 0.3
-        l.TextColor3 = Color3.new(1, 1, 1)
-        l.Parent = g
-        g.Parent = char
-        return g
-    end
-    local function clearTags()
-        for _, plr in ipairs(Players:GetPlayers()) do
-            local g = plr.Character and plr.Character:FindFirstChild("CompClient_PK")
-            if g then g:Destroy() end
-        end
-    end
-    PK.clear = clearTags
-    local acc = 0
-    track(RunService.Heartbeat:Connect(function(dt)
-        acc += dt
-        if acc < 0.1 then return end
-        acc = 0
-        local now = os.clock()
-        for plr, d in pairs(PK.data) do
-            local char = plr.Character
-            if char then
-                -- refills (the game's own timers)
-                local blocking = isBlocking(char)
-                -- (v124) parries, exactly like Comp Intel: the timer keeps ticking every 5s; a tick that comes
-                -- while they're blocking (the server's Block value) gives nothing, but the timer doesn't freeze.
-                -- (It used to FREEZE the whole time they blocked - and you parry FROM block in this game, so
-                -- their parries almost never came back on the tag.)
-                if d.pNext and now >= d.pNext then
-                    local bv = char:FindFirstChild("Block")
-                    if not (bv and bv:IsA("NumberValue")) then d.p = math.min(PK.MAXP, d.p + 1) end
-                    d.pNext = (d.p < PK.MAXP) and (d.pNext + 5) or nil
-                end
-                if blocking then d.blockSince = d.blockSince or now else d.blockSince, d.kNext = nil, nil end
-                if d.k < PK.MAXK and d.blockSince then
-                    if not d.kNext then d.kNext = d.blockSince + 1 end
-                    if now >= d.kNext then d.k += 1; d.kNext = (d.k < PK.MAXK) and now + 2 or nil end
-                end
-                -- the tag
-                local hum = char:FindFirstChildOfClass("Humanoid")
-                if settings.oppPK and hum and hum.Health > 0 and uniPicked(plr) then
-                    local g = tagFor(char)
-                    if g then
-                        local function col(n, max)
-                            if n <= 0 then return "#ff5050" elseif n < max then return "#ffd23c" end
-                            return "#5aff78"
-                        end
-                        local pIn = (d.p < PK.MAXP and d.pNext) and (" <font color=\"#aaaaaa\">+1 %.0fs</font>"):format(math.max(0, d.pNext - now)) or ""
-                        g.T.Text = ('<font color="%s">P ~%d/5</font>%s   <font color="%s">K ~%d/3</font>'):format(
-                            col(d.p, PK.MAXP), d.p, pIn, col(d.k, PK.MAXK), d.k)
-                    end
-                else
-                    local g = char:FindFirstChild("CompClient_PK")
-                    if g then g:Destroy() end
-                end
-            end
-        end
-    end))
-end
 
 ------------------------------------------------------------------------
 -- UI
@@ -5009,7 +4867,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v124"
+hint.Text = "Ctrl+H = hide  |  v125"
 hint.Parent = frame
 
 -- everything below the title lives in `content`, which stays hidden until the
@@ -5301,7 +5159,9 @@ makeSwitch(270, "Auto Parry", settings.autoParry, function(on)
         end)
     end
 end, "autoParry")
-makeSwitch(280, "Parry team check", settings.parryTeamCheck, function(on) settings.parryTeamCheck = on end, "parryTeamCheck")
+-- (v125) ONE team check for everything (Auto Parry, Anti-kick, Perfect trade, Parry chase, Stun evade, ESP),
+-- right under the Universal whitelist at the top of COMBAT
+makeSwitch(196, "Team check", settings.teamCheck, function(on) settings.teamCheck = on end, "teamCheck")
 makeWhitelist(290, "Parry only (none = all)", "parryOnly", "Pick")
 makeSwitch(310, "Parry follows ping", settings.pingAdjust, function(on) settings.pingAdjust = on end, "pingAdjust")
 -- early warning for dash-kicks / dash-attacks (best for high ping); parries enemies
@@ -5447,12 +5307,6 @@ end
 makeSwitch(1510, "ESP (through walls)", settings.esp, function(on) settings.esp = on end, "esp")
 makeSwitch(1520, "ESP outline", settings.espOutline, function(on) settings.espOutline = on end, "espOutline")
 makeSwitch(1530, "ESP bars + info", settings.espInfo, function(on) settings.espInfo = on end, "espInfo")
--- (v123) opponents' parries / kicks left (Comp Intel style estimate) over their heads
-makeSwitch(1535, "Opponent parries / kicks", settings.oppPK, function(on)
-    settings.oppPK = on
-    if not on and AP.PK and AP.PK.clear then AP.PK.clear() end
-end, "oppPK")
-makeSwitch(1540, "ESP team check", settings.espTeamCheck, function(on) settings.espTeamCheck = on end, "espTeamCheck")
 makeWhitelist(1550, "ESP whitelist", "esp")
 -- (v108) how fast the camera turns when the script takes it over (4 = slow and smooth, 60 = instant snap)
 makeNumberBox(1560, "Camera turn speed (4-60)", "camTurnSpeed", 4, 60)
@@ -5491,6 +5345,8 @@ makeSwitch(420, "Jump chase (far evades)", settings.jumpChase, function(on) sett
 makeSwitch(430, "Chase: unblock to start", settings.chaseUnblock, function(on) settings.chaseUnblock = on end, "chaseUnblock")
 -- (v105) extra wait after your parry animation finishes, before the chase's first hit
 makeNumberBox(434, "Chase delay (ms)", "chaseDelay", 0, 1000)
+-- (v125) chase after YOUR kick: hold block (ON) or let go of block (OFF) to make it go
+makeSwitch(437, "Kick chase: hold block", settings.kickChaseHold, function(on) settings.kickChaseHold = on end, "kickChaseHold")
 -- (v114) the old blatant way: cut your parry animation short and chase instantly
 makeSwitch(436, "Chase: instant (cut parry)", settings.chaseInstant, function(on) settings.chaseInstant = on end, "chaseInstant")
 -- tick players here and the chase will ONLY ever go after them (nobody ticked = anyone)
@@ -5509,7 +5365,6 @@ KB.add(function() return settings.aimAssistKey end, function()
     if AP.toast then AP.toast("Aim assist", settings.aimAssist) end
 end)
 -- ON = Parry chase never goes after your own team (e.g. other Jedi when you're a Jedi)
-makeSwitch(450, "Chase team check", settings.chaseTeamCheck, function(on) settings.chaseTeamCheck = on end, "chaseTeamCheck")
 
 ------------------------------------------------------------------------
 -- GUIDE: a button at the very top of the feature list opens a separate window that explains
@@ -5591,8 +5446,10 @@ do
                 "Lower = parries more, but you may waste parries on near misses. Higher = only clear hits get parried.",
                 "Wasting parries? Try 70 to 80. Getting hit through it? Try 40 to 50.",
             } },
-            { "Parry team check / Parry only", {
-                "Team check ON: Auto Parry never reacts to your teammates.",
+            { "Team check", {
+                "ONE switch for every feature (top of COMBAT, under the Universal whitelist). ON: Auto Parry, Anti-kick, Perfect trade, Parry chase and Stun evade never react to your teammates, and ESP only shows enemies. Your side is your Roblox team or the game's Jedi/Sith alignment.",
+            } },
+            { "Parry only", {
                 "Parry only: click Pick, search a name and tick it. When anyone is ticked, Auto Parry, Anti-kick and Perfect trade ONLY react to those players and ignore everyone else.",
                 "Nobody ticked = they react to everyone (the normal way). Untick everyone to go back to that.",
             } },
@@ -5615,7 +5472,7 @@ do
                 "How many multis (v110): if they DON'T evade and stay stuck next to you, it packs in {{5}} multis before their stun ends. If they evade away it aims for {{3}} (time goes into dashing after them). After an evade it swings on arrival a bit earlier and multis at the game's minimum gap (Multi delay is ignored there). High ping / off-region: from about 100ms (Roblox stats) Multi delay is skipped, it aims ahead by your ping and swings on arrival a little earlier. It always multis (dash-cancel); a plain swing is only used when the dash is on cooldown or you have no Force. Very high ping can still fit fewer. (v117) After an evade: it walks toward them WHILE your parry plays (the parry still finishes), and (v118) the bonus hit after their stun only goes out if it can go out at once (the slow, late one was the one that got parried). The {{F9}} console prints one line per chase starting with [Comp Client]: hits sent, whether they evaded, distance and ping. (v122) It goes at full pace (no Multi delay) until 5 / 3 are out, and it always tries for at least {{2}}: until the 2nd hit is out it allows a hit right at the end of their stun, and the bonus hit gets its full time. Your parry animation still always plays out fully first. It never keeps hitting after their stun is over (apart from the one bonus multi), so it can't hand them a free parry. A short stun or high ping can fit fewer.",
                 "It starts on a fresh stun up to about 1.8 seconds after your own parry (someone close who attacked recently and is facing you), or up to about 1.2 seconds after your kick (someone close in front of you). The long window covers lag: the stun has to travel from them to the server to you.",
                 "**Parry chase key:** toggles Parry chase on/off. Click the box, then press a key, a combo (e.g. Ctrl+P) or a mouse button. Esc cancels, Backspace clears it to None (the default).",
-                "**Chase team check:** ON = the chase never goes after your own side (a Jedi won't chase other Jedi, etc.). Your side is your Roblox team or the game's Jedi/Sith alignment.",
+                "**Team check** (one switch for everything): ON = the chase never goes after your own side.",
                 "**Chase only (none = all):** click Pick, search and tick names. With anyone ticked, the chase ONLY ever goes after those players. With nobody ticked it chases anyone who qualifies. Saved in configs too.",
             } },
             { "Multi delay (ms)", {
@@ -5635,6 +5492,9 @@ do
                 "Chase delay: extra wait after the parry animation before the first hit. Range {{0}} to {{1000}}, default {{0}}. Higher = looks more natural, but less of their stun is left to hit them in.",
                 "Only after a parry; a chase after your own kick starts as before. While your parry plays the camera already turns onto them, so the chase goes the instant the parry ends.",
             } },
+            { "Kick chase: hold block", {
+                "For the chase after YOUR kick stuns someone. OFF (default): you let go of block for the chase to hit, like before. ON: you can keep holding block - the chase lets go of block for you while it multis.",
+            } },
             { "Chase: instant (cut parry)", {
                 "OFF (default): the natural way above.",
                 "ON: the old, blatant way, exactly as before. Your parry animation is cut short, the chase starts the instant the parry lands (Chase delay is skipped), and it keeps multi-ing until their stun animation is over - none of the 5-multi / 3-hits-after-evade rules. Lots of hits, but it looks obvious. Multi delay still sets the pace (lower = more hits).",
@@ -5651,7 +5511,7 @@ do
             } },
             { "Perfect trade (block, then multi)", {
                 "While you block, the moment an opponent's swing LANDS on your block you let go and hit back with ONE multi (dash cancelled into a swing) straight at them. Then your block goes back up if you're still holding it. That's a trade.",
-                "It answers the attacker who is close, swinging (or just swung) and facing you. Kicks are left to Anti-kick. If anyone is ticked in Parry only, it only trades with those players (and never with teammates when Parry team check is on).",
+                "It answers the attacker who is close, swinging (or just swung) and facing you. Kicks are left to Anti-kick. If anyone is ticked in Parry only, it only trades with those players (and never with teammates when Team check is on).",
                 "Needs about 40 Force for the multi (Infinite Force covers it). Without it you get a plain swing.",
             } },
             { "Trade accuracy (%)", {
@@ -5686,14 +5546,9 @@ do
                 "Outline: the through-walls glow around players (only the nearest 25 get one).",
                 "Bars + info: name, distance, health %, STUN time left, and estimated kick and parry cooldowns. The cooldowns and parry results are estimates.",
             } },
-            { "ESP team check / ESP whitelist", {
-                "Team check ON: enemies only. OFF: your team is shown too.",
+            { "ESP whitelist", {
+                "With Team check ON (top of COMBAT) ESP shows enemies only.",
                 "Whitelist: ticked players are hidden from ESP.",
-            } },
-            { "Opponent parries / kicks", {
-                "Shows a small tag over every other player's head: {{P ~4/5}} = parries left, {{K ~2/3}} = kicks left. Green = full, yellow = some used, red = none left. \"+1 3s\" = when their next parry comes back.",
-                "These are ESTIMATES (the ~): only their own computer knows the real numbers, so the script counts every parry and kick it sees and refills them with the game's timers - 1 parry every 5s (not while blocking), 1 kick every 2s while they keep blocking. A parry that stuns someone gives 1 back. Everything resets to full when they respawn. If you joined mid-fight it starts them at full.",
-                "Follows the Universal whitelist (only picked players get a tag). Hidden from everyone but you.",
             } },
             { "Camera turn speed (4-60)", {
                 "When Parry chase, Perfect trade, Auto Parry (from behind) or Stun evade turn you, the camera now turns SMOOTHLY instead of snapping. Your character still turns instantly, so moves always go out facing the right way.",
@@ -6458,8 +6313,6 @@ local function cleanup()
     settings.antiKick = false
     settings.esp = false
     if espClear then espClear() end
-    settings.oppPK = false
-    if AP.PK and AP.PK.clear then pcall(AP.PK.clear) end -- (v123) remove the parry/kick tags
     -- never leave the camera taken over when the script is stopped / re-run
     pcall(function()
         for k in pairs(AP.camOwners) do AP.camOwners[k] = nil end
