@@ -2519,6 +2519,7 @@ function AP.easeCamTo(dir, dur)
 end
 
 local chaseBusy = false
+AP.PARRY_WAIT = 0.25 -- (v126) normal chase: short cooldown after your parry before the chase (then the parry is ended)
 local function startChase(plr, viaParry, viaKick) -- returns true if a chase started
     if chaseBusy then return false end
     chaseBusy = true
@@ -2576,11 +2577,15 @@ local function startChase(plr, viaParry, viaKick) -- returns true if a chase sta
                     AP.noBackKey()
                 end)
             end)
+            -- (v126) ZERO-HIT FIX: waiting for the WHOLE parry animation used up most (sometimes all) of their
+            -- stun, so the chase found "stun over" before its first hit. Now it waits only a short, real-player
+            -- cooldown (AP.PARRY_WAIT, 0.25s - the "little cd" after a parry), then ends the parry and goes.
             local w0 = os.clock()
-            while settings.parryChase and os.clock() - w0 < 1.2 and combatStateNow() == "parrying" do
+            while settings.parryChase and os.clock() - w0 < AP.PARRY_WAIT and combatStateNow() == "parrying" do
                 AP.lockOn(plr, 0.5)
                 RunService.RenderStepped:Wait()
             end
+            if combatStateNow() == "parrying" then cutParry() end
             local dly = math.clamp(tonumber(settings.chaseDelay) or 0, 0, 1000) / 1000
             local d0 = os.clock()
             while settings.parryChase and os.clock() - d0 < dly do
@@ -4867,7 +4872,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v125"
+hint.Text = "Ctrl+H = hide  |  v126"
 hint.Parent = frame
 
 -- everything below the title lives in `content`, which stays hidden until the
@@ -5469,7 +5474,7 @@ do
             { "Parry chase (multi)", {
                 "After you parry OR kick an enemy and stun them, you dash to them and multi (W, E, swing) until their stun is about to end. The camera turns to keep them in view (your normal camera at your own zoom, shift lock or not) and simply stays where it is when the chase ends - no jump or snap back.",
                 "**Chase stop key:** default {{MB2}} (right-click). Press it during a chase and it stops right there - no more hits and no bonus multi at the end (right-click also puts your block up). Ignored while your parry animation is still playing and for the first 0.3s of the chase, so blocking right after your parry doesn't cancel it. Change it in the Chase stop key box (key, combo or mouse button; Backspace = None). Otherwise it chases all the way like before, including the one bonus multi when their stun ends.",
-                "How many multis (v110): if they DON'T evade and stay stuck next to you, it packs in {{5}} multis before their stun ends. If they evade away it aims for {{3}} (time goes into dashing after them). After an evade it swings on arrival a bit earlier and multis at the game's minimum gap (Multi delay is ignored there). High ping / off-region: from about 100ms (Roblox stats) Multi delay is skipped, it aims ahead by your ping and swings on arrival a little earlier. It always multis (dash-cancel); a plain swing is only used when the dash is on cooldown or you have no Force. Very high ping can still fit fewer. (v117) After an evade: it walks toward them WHILE your parry plays (the parry still finishes), and (v118) the bonus hit after their stun only goes out if it can go out at once (the slow, late one was the one that got parried). The {{F9}} console prints one line per chase starting with [Comp Client]: hits sent, whether they evaded, distance and ping. (v122) It goes at full pace (no Multi delay) until 5 / 3 are out, and it always tries for at least {{2}}: until the 2nd hit is out it allows a hit right at the end of their stun, and the bonus hit gets its full time. Your parry animation still always plays out fully first. It never keeps hitting after their stun is over (apart from the one bonus multi), so it can't hand them a free parry. A short stun or high ping can fit fewer.",
+                "How many multis (v110): if they DON'T evade and stay stuck next to you, it packs in {{5}} multis before their stun ends. If they evade away it aims for {{3}} (time goes into dashing after them). After an evade it swings on arrival a bit earlier and multis at the game's minimum gap (Multi delay is ignored there). High ping / off-region: from about 100ms (Roblox stats) Multi delay is skipped, it aims ahead by your ping and swings on arrival a little earlier. It always multis (dash-cancel); a plain swing is only used when the dash is on cooldown or you have no Force. Very high ping can still fit fewer. (v117) After an evade: it walks toward them WHILE your parry plays (the parry still finishes), and (v118) the bonus hit after their stun only goes out if it can go out at once (the slow, late one was the one that got parried). The {{F9}} console prints one line per chase starting with [Comp Client]: hits sent, whether they evaded, distance and ping. (v122) It goes at full pace (no Multi delay) until 5 / 3 are out, and it always tries for at least {{2}}: until the 2nd hit is out it allows a hit right at the end of their stun, and the bonus hit gets its full time. After your parry it waits a short 0.25s cooldown, then goes. It never keeps hitting after their stun is over (apart from the one bonus multi), so it can't hand them a free parry. A short stun or high ping can fit fewer.",
                 "It starts on a fresh stun up to about 1.8 seconds after your own parry (someone close who attacked recently and is facing you), or up to about 1.2 seconds after your kick (someone close in front of you). The long window covers lag: the stun has to travel from them to the server to you.",
                 "**Parry chase key:** toggles Parry chase on/off. Click the box, then press a key, a combo (e.g. Ctrl+P) or a mouse button. Esc cancels, Backspace clears it to None (the default).",
                 "**Team check** (one switch for everything): ON = the chase never goes after your own side.",
@@ -5488,7 +5493,7 @@ do
                 "ON: it only starts once you let go of block.",
             } },
             { "Chase delay (ms)", {
-                "Your parry animation plays out fully before the chase starts, like the normal cooldown after a parry (unless Chase: instant is ON).",
+                "(v126) After your parry the chase waits a short cooldown ({{0.25}}s, like a real player's little delay after a parry), then ends the parry and starts. Waiting for the WHOLE parry animation used up their stun and sometimes gave zero hits. Chase: instant ON skips even that.",
                 "Chase delay: extra wait after the parry animation before the first hit. Range {{0}} to {{1000}}, default {{0}}. Higher = looks more natural, but less of their stun is left to hit them in.",
                 "Only after a parry; a chase after your own kick starts as before. While your parry plays the camera already turns onto them, so the chase goes the instant the parry ends.",
             } },
