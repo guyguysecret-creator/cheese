@@ -850,7 +850,7 @@ local AP = {
     DASH_TIME = 0.5,     -- s: a force dash lasts this long (60 studs/s -> ~30 studs)
     DASH_FAST = 40,      -- studs/s flat speed that means "mid-dash"
     SWING_ACTIVE = 0.45, -- s: a normal swing can still hit up to about this long after it starts
-    FROM_BLOCK = 0.1,    -- s: an unknown "attack" animation starting this soon after blocking = their PARRY
+    FROM_BLOCK = 0.25,   -- s: an unknown "attack" animation starting this soon after blocking = their PARRY ((v127) was 0.1 - ping broke it)
     guard = {}, feint = {}, feintT = {}, dashT = {},  -- per-player state (filled in by updateSwings)
     learnedParry = {},   -- custom-form PARRY animation ids learned in play (never treated as swings again)
     armed = {},          -- [player] = time: Dash guard saw them dash in - answer their follow-up swing instantly
@@ -1276,7 +1276,15 @@ local function updateSwings(myHrp, dt)
                     -- ignores it instead of wasting your parry at the same moment they parry.
                     if isUnknown then
                         local hp = char:FindFirstChild("HumanoidRootPart")
+                        -- (v127) ...or YOU are the one attacking them (your swing / kick, a chase or a trade):
+                        -- their unknown animation right then is their parry against you, not an attack
                         if hp then
+                            local myCs = combatStateNow()
+                            if (myCs == "swinging" or myCs == "kicking") and (hp.Position - myPos).Magnitude <= 16 then
+                                st.looksLikeParry = true
+                            end
+                        end
+                        if hp and not st.looksLikeParry then
                             for other, ost in pairs(swingState) do
                                 if other ~= plr and ost and not ost.unknown and not ost.isDash then
                                     local oc = other.Character
@@ -4872,7 +4880,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v126"
+hint.Text = "Ctrl+H = hide  |  v127"
 hint.Parent = frame
 
 -- everything below the title lives in `content`, which stays hidden until the
