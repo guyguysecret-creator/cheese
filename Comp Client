@@ -1265,9 +1265,13 @@ local function updateSwings(myHrp, dt)
                     -- PARRY LOOKALIKE (custom animation packs, Pyke, ...): an animation we don't know that
                     -- starts while they are blocking (or a split second after) can only be their PARRY -
                     -- a swing can't come out of block. Ignored for its whole length.
-                    if isUnknown then
+                    -- (v128) checked for EVERY new move, not just unknown animations: in this game a click while
+                    -- blocking IS a parry, so a "swing" that starts right out of block may be their parry
+                    do
                         local g = AP.guard[plr]
                         if g and os.clock() - g.last <= AP.FROM_BLOCK then st.fromBlock = true end
+                    end
+                    if isUnknown then
                         pcall(function() st.animId = string.match(trk.Animation.AnimationId, "%d+") end)
                     end
                     -- A custom-pack PARRY animation looks just like an attack to us (its id isn't
@@ -1579,6 +1583,16 @@ local function assessThreat(plr, myHrp, forCounter)
     if st.fromBlock and st.unknown then
         if g and g.blockVal then return no("they're parrying (animation started out of block)") end
         if st.blockGoneAt and st.blockGoneAt - st.t0 >= 0.15 then return no("that was their parry") end
+    end
+    -- (v128) ANY move that started right out of block (known swing ids too): before answering it, make sure
+    -- it isn't their parry - (1) their parry pose showed up around the same moment (up to 0.35s apart, either
+    -- way), (2) they still hold block, or (3) it's under 0.1s old: wait those few frames for the parry pose
+    -- to show. A real swing from block needs them to let go first, so this costs almost nothing on real hits.
+    if st.fromBlock then
+        local pT = AP.oppParryT[plr]
+        if pT and math.abs(pT - st.t0) < 0.35 then return no("that's their parry (started with their parry pose)") end
+        if g and (g.blockVal or g.blockAnim) then return no("they're still blocking - a move out of block is a parry") end
+        if os.clock() - st.t0 < 0.1 then return no("out of block - checking it isn't their parry") end
     end
     if g then
         if g.parryAnim then return no("they're parrying") end
@@ -4880,7 +4894,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v127"
+hint.Text = "Ctrl+H = hide  |  v129"
 hint.Parent = frame
 
 -- everything below the title lives in `content`, which stays hidden until the
@@ -5087,16 +5101,21 @@ local function makeWhitelist(order, labelText, listName, btnWord, single)
             lbl.Text = #names > 0 and (labelText .. ": " .. table.concat(names, ", ")) or (labelText .. " (none = all)")
         end
     end
+    local order = nil -- (v129) nearest-first snapshot, taken each time the list is opened
     local function rebuild()
         for _, c in ipairs(list:GetChildren()) do
             if c:IsA("TextButton") then c:Destroy() end
         end
         local q = search.Text:lower()
+        -- (v129) NEAREST FIRST: the order is taken when you OPEN the list (closest player at the top) and
+        -- kept while it's open, so ticking names doesn't shuffle it. Close + open it again to refresh.
         local players = {}
-        for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer then players[#players + 1] = plr end
+        for _, plr in ipairs(order or {}) do
+            if plr.Parent == Players then players[#players + 1] = plr end
         end
-        table.sort(players, function(a, b) return a.Name:lower() < b.Name:lower() end)
+        for _, plr in ipairs(Players:GetPlayers()) do -- anyone who joined while it's open goes at the bottom
+            if plr ~= LocalPlayer and not table.find(players, plr) then players[#players + 1] = plr end
+        end
         for i, plr in ipairs(players) do
             local nm = plr.DisplayName ~= "" and plr.DisplayName or plr.Name
             if q == "" or plr.Name:lower():find(q, 1, true) or nm:lower():find(q, 1, true) then
@@ -5128,7 +5147,24 @@ local function makeWhitelist(order, labelText, listName, btnWord, single)
     end
     btn.MouseButton1Click:Connect(function()
         panel.Visible = not panel.Visible
-        if panel.Visible then rebuild() end
+        if panel.Visible then
+            -- (v129) snapshot: everyone sorted by distance to you, nearest first (no character = bottom)
+            local me = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            local list2, dist = {}, {}
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= LocalPlayer then
+                    local h = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+                    dist[plr] = (me and h) and (h.Position - me.Position).Magnitude or math.huge
+                    list2[#list2 + 1] = plr
+                end
+            end
+            table.sort(list2, function(a, b)
+                if dist[a] ~= dist[b] then return dist[a] < dist[b] end
+                return a.Name:lower() < b.Name:lower()
+            end)
+            order = list2
+            rebuild()
+        end
         count()
     end)
     search:GetPropertyChangedSignal("Text"):Connect(function() if panel.Visible then rebuild() end end)
