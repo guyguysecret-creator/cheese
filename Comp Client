@@ -4894,7 +4894,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v129"
+hint.Text = "Ctrl+H = hide  |  v130"
 hint.Parent = frame
 
 -- everything below the title lives in `content`, which stays hidden until the
@@ -5169,7 +5169,15 @@ local function makeWhitelist(order, labelText, listName, btnWord, single)
     end)
     search:GetPropertyChangedSignal("Text"):Connect(function() if panel.Visible then rebuild() end end)
     track(Players.PlayerAdded:Connect(function() if panel.Visible then rebuild() end end))
-    track(Players.PlayerRemoving:Connect(function() task.defer(function() if panel.Visible then rebuild() end end) end))
+    -- (v130) someone you picked LEFT the server: untick them, so the count drops back (e.g. (1) -> (0)) and a
+    -- pick list never stays stuck on a player who isn't there (that made the feature act on nobody)
+    track(Players.PlayerRemoving:Connect(function(plr)
+        if wl[plr.UserId] then wl[plr.UserId] = nil end
+        task.defer(function()
+            count()
+            if panel.Visible then rebuild() end
+        end)
+    end))
     CFG_UI.wl[listName] = function() count(); if panel.Visible then rebuild() end end
     count()
 end
