@@ -84,7 +84,8 @@ local settings = {
     chaseCam = true,       -- Parry chase: ALWAYS on (not a menu switch any more): the camera locks onto the target
     chaseUnblock = false,  -- Parry chase: false = starts right away (even while blocking); true = starts once you let go of block
     camTurnSpeed = 12,     -- (v108) how fast the camera turns when the script takes it over (higher = snappier, 60 = instant)
-    kickChaseHold = false, -- (v125) chase after YOUR kick: ON = works while you keep holding block, OFF = you let go of block
+    chaseParryOnly = false, -- (v131) ON = Parry chase only after YOUR PARRY stuns someone, never after your kick
+    kickChaseHold = false,-- (v125) chase after YOUR kick: ON = works while you keep holding block, OFF = you let go of block
     antiKickMultis = 3,  -- (v122) Anti-kick: how many multis it does per kick, then it stops (1-10)
     chaseInstant = false, -- (v114) Parry chase: ON = cut your parry animation short and chase INSTANTLY (old, blatant way)
     chaseDelay = 0,      -- (v105) extra wait (ms) after the parry before the chase starts. (v107) 0: the parry animation itself is the cooldown
@@ -3127,6 +3128,8 @@ do
                     kickOK = toMe.Magnitude <= 6 or (mf.Magnitude > 0.01 and mf.Unit:Dot(-toMe.Unit) >= 0.2)
                 end
                 local viaParry = afterParry and seen >= parryAt - 0.05 and wasAttacker and fightingMe
+                -- (v131) "Chase: parry only" ON = a stun from YOUR KICK never starts a chase
+                if settings.chaseParryOnly then kickOK = false end
                 if (viaParry or kickOK) and not chaseBusy then
                     -- (v106) the parry animation is never cut short: startChase waits for it to finish
                     -- (v114) ...unless "Chase: instant (cut parry)" is ON: then it's cut and the chase goes at once
@@ -4894,7 +4897,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v130"
+hint.Text = "Ctrl+H = hide  |  v131"
 hint.Parent = frame
 
 -- everything below the title lives in `content`, which stays hidden until the
@@ -5403,6 +5406,8 @@ makeSwitch(430, "Chase: unblock to start", settings.chaseUnblock, function(on) s
 -- (v105) extra wait after your parry animation finishes, before the chase's first hit
 makeNumberBox(434, "Chase delay (ms)", "chaseDelay", 0, 1000)
 -- (v125) chase after YOUR kick: hold block (ON) or let go of block (OFF) to make it go
+-- (v131) only chase after a PARRY stun, never after your kick
+makeSwitch(436.5, "Chase: parry only (no kick)", settings.chaseParryOnly, function(on) settings.chaseParryOnly = on end, "chaseParryOnly")
 makeSwitch(437, "Kick chase: hold block", settings.kickChaseHold, function(on) settings.kickChaseHold = on end, "kickChaseHold")
 -- (v114) the old blatant way: cut your parry animation short and chase instantly
 makeSwitch(436, "Chase: instant (cut parry)", settings.chaseInstant, function(on) settings.chaseInstant = on end, "chaseInstant")
@@ -5548,6 +5553,9 @@ do
                 "(v126) After your parry the chase waits a short cooldown ({{0.25}}s, like a real player's little delay after a parry), then ends the parry and starts. Waiting for the WHOLE parry animation used up their stun and sometimes gave zero hits. Chase: instant ON skips even that.",
                 "Chase delay: extra wait after the parry animation before the first hit. Range {{0}} to {{1000}}, default {{0}}. Higher = looks more natural, but less of their stun is left to hit them in.",
                 "Only after a parry; a chase after your own kick starts as before. While your parry plays the camera already turns onto them, so the chase goes the instant the parry ends.",
+            } },
+            { "Chase: parry only (no kick)", {
+                "OFF (default): the chase starts after your parry OR your kick stuns someone. ON: only after a PARRY stun - a stun from your kick never starts a chase.",
             } },
             { "Kick chase: hold block", {
                 "For the chase after YOUR kick stuns someone. OFF (default): you let go of block for the chase to hit, like before. ON: you can keep holding block - the chase lets go of block for you while it multis.",
