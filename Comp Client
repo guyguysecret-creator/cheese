@@ -93,10 +93,7 @@ local settings = {
     parryStrict = 60,      -- Auto Parry strictness 0-100 (higher = fewer, surer parries)
     -- [UserId] = true: that player is skipped by that feature (chase / parryOnly: the ONLY ones chased / parried)
     -- ("parry" is the old skip list - no longer used, kept so old configs still load)
-    whitelist = { esp = {}, hbe = {}, parry = {}, chase = {}, parryOnly = {}, antiKickOnly = {}, universal = {} },
-    hbe = false,           -- Hitbox Expander: resizes enemy HumanoidRootPart
-    hbeSize = 12,          -- studs
-    hbeTransparency = 0.7, -- 0 = solid, 1 = invisible
+    whitelist = { esp = {}, parry = {}, chase = {}, parryOnly = {}, antiKickOnly = {}, universal = {} },
     esp = false,           -- Visuals: see opponents through walls (outline + health bar + status)
     espOutline = true,     -- ... the through-walls outline
     espInfo = true,        -- ... name/distance, health bar, status + estimated cooldowns
@@ -761,84 +758,13 @@ local function sameTeam(plr)
     return ok and same == true
 end
 
--- (v104) Clear any leftover boxes an older copy of the script left on players.
+-- (v104) Hitbox Expander removed. Clear any leftover boxes an older copy of the script left on players.
 pcall(function()
     for _, plr in ipairs(Players:GetPlayers()) do
         local b = plr.Character and plr.Character:FindFirstChild("HBE_Box")
         if b then b:Destroy() end
     end
 end)
-
-------------------------------------------------------------------------
--- Hitbox Expander (HumanoidRootPart resizer)
-------------------------------------------------------------------------
-local hbeOrig = setmetatable({}, { __mode = "k" }) -- [hrp] = { Size, Transparency, CanCollide, Massless }
-
-local function restoreHRP(hrp)
-    local orig = hbeOrig[hrp]
-    if not orig then return end
-    hbeOrig[hrp] = nil
-    pcall(function()
-        if hrp and hrp.Parent then
-            hrp.Size = orig.Size
-            hrp.Transparency = orig.Transparency
-            hrp.CanCollide = orig.CanCollide
-            hrp.Massless = orig.Massless
-        end
-    end)
-end
-
-local function restoreAllHBE()
-    for hrp in pairs(hbeOrig) do
-        restoreHRP(hrp)
-    end
-end
-
-local function setHBE(on)
-    settings.hbe = on
-    if not on then
-        restoreAllHBE()
-    end
-end
-
-track(RunService.RenderStepped:Connect(function()
-    if not settings.hbe then return end
-    local sz = math.clamp(tonumber(settings.hbeSize) or 12, 2, 50)
-    local tr = math.clamp(tonumber(settings.hbeTransparency) or 0.7, 0, 1)
-    local targetSize = Vector3.new(sz, sz, sz)
-
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            local char = plr.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if hrp and hrp:IsA("BasePart") then
-                local hum = char:FindFirstChildOfClass("Humanoid")
-                local alive = hum and hum.Health > 0
-                local skip = (not alive)
-                    or (settings.teamCheck and sameTeam(plr))
-                    or (not uniPicked(plr))
-                    or inWhitelist("hbe", plr)
-
-                if skip then
-                    restoreHRP(hrp)
-                else
-                    if not hbeOrig[hrp] then
-                        hbeOrig[hrp] = {
-                            Size = hrp.Size,
-                            Transparency = hrp.Transparency,
-                            CanCollide = hrp.CanCollide,
-                            Massless = hrp.Massless,
-                        }
-                    end
-                    if hrp.Size ~= targetSize then hrp.Size = targetSize end
-                    if hrp.Transparency ~= tr then hrp.Transparency = tr end
-                    if hrp.CanCollide then hrp.CanCollide = false end
-                    if not hrp.Massless then hrp.Massless = true end
-                end
-            end
-        end
-    end
-end))
 
 ------------------------------------------------------------------------
 -- Auto Parry
@@ -5437,13 +5363,6 @@ local function makeNumberBox(y, labelText, key, minV, maxV)
 end
 
 
--- Hitbox Expander section (between Combat and Visuals)
-makeHeader(1400, "HITBOX EXPANDER")
-makeSwitch(1410, "Hitbox Expander", settings.hbe, setHBE, "hbe")
-makeNumberBox(1420, "Hitbox size (studs)", "hbeSize", 2, 50)
-makeNumberBox(1430, "Hitbox transparency", "hbeTransparency", 0, 1)
-makeWhitelist(1440, "HBE whitelist", "hbe")
-
 -- see opponents through walls: outline, health bar, status, estimated cooldowns (your screen only)
 makeSwitch(1510, "ESP (through walls)", settings.esp, function(on) settings.esp = on end, "esp")
 makeSwitch(1520, "ESP outline", settings.espOutline, function(on) settings.espOutline = on end, "espOutline")
@@ -6452,7 +6371,6 @@ end))
 local function cleanup()
     setForce(false)
     setBlock(false)
-    setHBE(false)
     settings.parry, settings.kick, settings.autoParry, settings.dashGuard = false, false, false, false
     settings.autoEvade = false
     settings.parryChase = false
