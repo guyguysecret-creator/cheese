@@ -70,7 +70,7 @@ local settings = {
     pingAdjust = true,     -- Auto Parry follows your live ping (spikes / drops adjust it)
     dashGuard = false,     -- Auto Parry also answers enemies force-dashing at you (early warning vs dash-kicks)
     multiDelay = 100,      -- Parry chase: extra ms between multi cycles (0 = as fast as the game allows). (v107) was 230 - too slow
-    jumpChase = false,     -- Parry chase: for VERY far evades, dash-snipe with a jump (click, W+E, Space)
+    jumpChase = true,      -- Parry chase: when they stun-escape, dash-jump-strike (W+E, Space, left-click on arrival)
     parryChase = false,    -- after you parry + stun someone: chase them and multi until their stun ends
     perfectTrade = false,  -- a swing lands on your block -> let go and multi them ONCE right after (a trade)
     tradeAccuracy = 100,   -- %: 100 = perfect (every hit, instant, always a multi); lower = NATURAL (human-like)
@@ -2986,9 +2986,10 @@ local function startChase(plr, viaParry, viaKick) -- returns true if a chase sta
                 -- swings mostly whiffed, which cost hits instead of saving time
                 elseif dist > MELEE then
                     mode = "approach"
-                    if settings.jumpChase and not sniped and dist > AP.SNIPE_MIN_DIST and remEff >= AP.SNIPE_MIN_STUN
-                        and cs == "ignited" and not onCd and groundedMS(ms) and force >= DASH_COST then
-                        doSnipe()                               -- very far: dash-snipe with a jump
+                    if settings.jumpChase and not sniped and (evadedAway or dist > AP.SNIPE_MIN_DIST) and dist > MELEE + 2 and remEff >= 0.4
+                        and ready and not onCd and groundedMS(ms) and force >= DASH_COST then
+                        faceTarget()
+                        doSnipe()                               -- they escaped: W+E dash, Space jump, left-click on arrival
                     elseif ready and not onCd and groundedMS(ms) and force >= 32 and canDash then
                         sendDashInput()                         -- a full dash toward them
                     end
