@@ -94,7 +94,7 @@ local settings = {
     -- [UserId] = true: that player is skipped by that feature (chase / parryOnly: the ONLY ones chased / parried)
     -- ("parry" is the old skip list - no longer used, kept so old configs still load)
     whitelist = { esp = {}, hbe = {}, parry = {}, chase = {}, parryOnly = {}, antiKickOnly = {}, universal = {} },
-    hbe = false,           -- Hitbox Expander: resizes enemy HumanoidRootPart
+    hbe = false,           -- Hitbox Expander: separate anchored box (never touches HumanoidRootPart)
     hbeSize = 12,          -- studs
     hbeTransparency = 0.7, -- 0 = solid, 1 = invisible
     esp = false,           -- Visuals: see opponents through walls (outline + health bar + status)
@@ -761,7 +761,7 @@ local function sameTeam(plr)
     return ok and same == true
 end
 
--- (v104) Clear any leftover boxes an older copy of the script left on players.
+-- Clear any leftover boxes an older copy of the script left on players.
 pcall(function()
     for _, plr in ipairs(Players:GetPlayers()) do
         local b = plr.Character and plr.Character:FindFirstChild("HBE_Box")
@@ -770,75 +770,74 @@ pcall(function()
 end)
 
 ------------------------------------------------------------------------
--- Hitbox Expander (HumanoidRootPart resizer)
+-- Hitbox Expander (separate anchored box - never touches HumanoidRootPart)
 ------------------------------------------------------------------------
-local hbeOrig = setmetatable({}, { __mode = "k" }) -- [hrp] = { Size, Transparency, CanCollide, Massless }
+local BOX_NAME = "HBE_Box"
+local boxes = {} -- [character] = box part
 
-local function restoreHRP(hrp)
-    local orig = hbeOrig[hrp]
-    if not orig then return end
-    hbeOrig[hrp] = nil
-    pcall(function()
-        if hrp and hrp.Parent then
-            hrp.Size = orig.Size
-            hrp.Transparency = orig.Transparency
-            hrp.CanCollide = orig.CanCollide
-            hrp.Massless = orig.Massless
-        end
-    end)
+local function isEnemyHBE(plr)
+    if plr == LocalPlayer then return false end
+    if inWhitelist("hbe", plr) then return false end
+    if not uniPicked(plr) then return false end
+    if settings.teamCheck and sameTeam(plr) then return false end
+    return true
 end
 
-local function restoreAllHBE()
-    for hrp in pairs(hbeOrig) do
-        restoreHRP(hrp)
-    end
+local function removeBox(char)
+    local box = boxes[char]
+    boxes[char] = nil
+    if box then pcall(function() box:Destroy() end) end
 end
 
-local function setHBE(on)
-    settings.hbe = on
-    if not on then
-        restoreAllHBE()
-    end
+local function removeAllBoxes()
+    for char in pairs(boxes) do removeBox(char) end
+end
+
+local function getBox(char)
+    local box = boxes[char]
+    if box and box.Parent == char then return box end
+    box = Instance.new("Part")
+    box.Name = BOX_NAME
+    box.Anchored = true       -- not welded to the player = no physics side effects / no freezing
+    box.CanCollide = false    -- nobody bumps into it
+    box.CanTouch = false      -- doesn't fire .Touched on anything
+    box.CanQuery = true       -- raycasts (your saber) CAN hit it
+    box.Massless = true
+    box.CastShadow = false
+    box.Material = Enum.Material.SmoothPlastic
+    box.Color = Color3.fromRGB(255, 60, 60)
+    box.Parent = char
+    boxes[char] = box
+    return box
 end
 
 track(RunService.RenderStepped:Connect(function()
     if not settings.hbe then return end
-    local sz = math.clamp(tonumber(settings.hbeSize) or 12, 2, 50)
+    local s = math.clamp(tonumber(settings.hbeSize) or 12, 2, 50)
     local tr = math.clamp(tonumber(settings.hbeTransparency) or 0.7, 0, 1)
-    local targetSize = Vector3.new(sz, sz, sz)
-
+    local size = Vector3.new(s, s, s)
+    local seen = {}
     for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            local char = plr.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if hrp and hrp:IsA("BasePart") then
-                local hum = char:FindFirstChildOfClass("Humanoid")
-                local alive = hum and hum.Health > 0
-                local skip = (not alive)
-                    or (settings.teamCheck and sameTeam(plr))
-                    or (not uniPicked(plr))
-                    or inWhitelist("hbe", plr)
-
-                if skip then
-                    restoreHRP(hrp)
-                else
-                    if not hbeOrig[hrp] then
-                        hbeOrig[hrp] = {
-                            Size = hrp.Size,
-                            Transparency = hrp.Transparency,
-                            CanCollide = hrp.CanCollide,
-                            Massless = hrp.Massless,
-                        }
-                    end
-                    if hrp.Size ~= targetSize then hrp.Size = targetSize end
-                    if hrp.Transparency ~= tr then hrp.Transparency = tr end
-                    if hrp.CanCollide then hrp.CanCollide = false end
-                    if not hrp.Massless then hrp.Massless = true end
-                end
-            end
+        local char = plr.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hrp and hum and hum.Health > 0 and isEnemyHBE(plr) then
+            local box = getBox(char)
+            box.CFrame = hrp.CFrame
+            if box.Size ~= size then box.Size = size end
+            if box.Transparency ~= tr then box.Transparency = tr end
+            seen[char] = true
         end
     end
+    for char in pairs(boxes) do
+        if not seen[char] then removeBox(char) end
+    end
 end))
+
+local function setHBE(on)
+    settings.hbe = on
+    if not on then removeAllBoxes() end
+end
 
 ------------------------------------------------------------------------
 -- Auto Parry
@@ -5437,7 +5436,7 @@ local function makeNumberBox(y, labelText, key, minV, maxV)
 end
 
 
--- Hitbox Expander section (between Combat and Visuals)
+-- Hitbox Expander section
 makeHeader(1400, "HITBOX EXPANDER")
 makeSwitch(1410, "Hitbox Expander", settings.hbe, setHBE, "hbe")
 makeNumberBox(1420, "Hitbox size (studs)", "hbeSize", 2, 50)
