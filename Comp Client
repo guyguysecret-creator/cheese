@@ -95,6 +95,7 @@ local settings = {
     -- ("parry" is the old skip list - no longer used, kept so old configs still load)
     whitelist = { esp = {}, hbe = {}, parry = {}, chase = {}, parryOnly = {}, antiKickOnly = {}, universal = {} },
     hbe = false,           -- Hitbox Expander: separate anchored box (never touches HumanoidRootPart)
+    hbeKey = "None",       -- key that toggles Hitbox Expander (set it in the panel)
     hbeSize = 12,          -- studs
     hbeTransparency = 0.7, -- 0 = solid, 1 = invisible
     esp = false,           -- Visuals: see opponents through walls (outline + health bar + status)
@@ -4935,34 +4936,54 @@ iigD/9k=
     if not okIntro then warn("[ForceHBE] intro splash failed: " .. tostring(errIntro)) end
 end)
 local COLORS = {
-    bg = Color3.fromRGB(24, 24, 28), panel = Color3.fromRGB(34, 34, 40),
-    text = Color3.fromRGB(235, 235, 240), sub = Color3.fromRGB(150, 150, 160),
-    on = Color3.fromRGB(60, 170, 90), off = Color3.fromRGB(90, 90, 100),
+    bg = Color3.fromRGB(13, 14, 19), panel = Color3.fromRGB(21, 23, 31),
+    text = Color3.fromRGB(240, 242, 248), sub = Color3.fromRGB(138, 144, 162),
+    on = Color3.fromRGB(220, 48, 68), off = Color3.fromRGB(48, 52, 66),
 }
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(210, 320) -- compact; the rows scroll (mouse wheel)
-frame.Position = UDim2.new(0, 20, 0.5, -160)
+frame.Size = UDim2.fromOffset(250, 380)
+frame.Position = UDim2.new(0, 20, 0.5, -190)
 frame.BackgroundColor3 = COLORS.bg
 frame.BorderSizePixel = 0
 frame.Active = true
+frame.ClipsDescendants = true
 frame.Parent = gui
 KB.guiFrame = frame
-Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+do
+    local fStroke = Instance.new("UIStroke")
+    fStroke.Color = COLORS.on
+    fStroke.Thickness = 1.2
+    fStroke.Transparency = 0.45
+    fStroke.Parent = frame
+
+    local topBar = Instance.new("Frame")
+    topBar.Size = UDim2.new(1, 0, 0, 30)
+    topBar.BackgroundColor3 = Color3.fromRGB(18, 20, 27)
+    topBar.BorderSizePixel = 0
+    topBar.Parent = frame
+
+    local accent = Instance.new("Frame")
+    accent.Size = UDim2.new(1, 0, 0, 2)
+    accent.BackgroundColor3 = COLORS.on
+    accent.BorderSizePixel = 0
+    accent.Parent = frame
+end
 
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -16, 0, 26)
-title.Position = UDim2.fromOffset(8, 2)
+title.Size = UDim2.new(1, -16, 0, 28)
+title.Position = UDim2.fromOffset(10, 2)
 title.BackgroundTransparency = 1
 title.Font = Enum.Font.GothamBold
 title.TextSize = 13
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.TextColor3 = COLORS.text
-title.Text = "Comp Client"
+title.Text = "COMP CLIENT"
 title.Parent = frame
 
 local hint = Instance.new("TextLabel")
-hint.Size = UDim2.new(1, -16, 0, 26)
+hint.Size = UDim2.new(1, -16, 0, 28)
 hint.Position = UDim2.fromOffset(8, 2)
 hint.BackgroundTransparency = 1
 hint.Font = Enum.Font.Gotham
@@ -4971,6 +4992,40 @@ hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
 hint.Text = "Ctrl+H = hide  |  v131"
 hint.Parent = frame
+
+-- Corner resize grip (drag bottom-right corner to resize)
+local resizeGrip = Instance.new("TextButton")
+resizeGrip.Size = UDim2.fromOffset(18, 18)
+resizeGrip.Position = UDim2.new(1, -18, 1, -18)
+resizeGrip.BackgroundTransparency = 1
+resizeGrip.Font = Enum.Font.GothamBold
+resizeGrip.TextSize = 12
+resizeGrip.TextColor3 = COLORS.on
+resizeGrip.TextTransparency = 0.25
+resizeGrip.Text = "◢"
+resizeGrip.ZIndex = 10
+resizeGrip.Parent = frame
+do
+    local resizing, rStart, rSize = false, nil, nil
+    resizeGrip.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            resizing = true
+            rStart = input.Position
+            rSize = frame.AbsoluteSize
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then resizing = false end
+            end)
+        end
+    end)
+    track(UserInputService.InputChanged:Connect(function(input)
+        if resizing and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - rStart
+            local w = math.clamp(rSize.X + d.X, 220, 580)
+            local h = math.clamp(rSize.Y + d.Y, 220, 760)
+            frame.Size = UDim2.fromOffset(w, h)
+        end
+    end))
+end
 
 -- everything below the title lives in `content`, which stays hidden until the
 -- password is entered
@@ -5007,6 +5062,11 @@ local function makeRow(y, labelText)
     row.BorderSizePixel = 0
     row.Parent = content
     Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+    local rStroke = Instance.new("UIStroke")
+    rStroke.Color = Color3.fromRGB(38, 42, 56)
+    rStroke.Thickness = 1
+    rStroke.Transparency = 0.5
+    rStroke.Parent = row
 
     local label = Instance.new("TextLabel")
     label.Size = UDim2.new(1, -70, 1, 0)
@@ -5257,7 +5317,11 @@ local function makeWhitelist(order, labelText, listName, btnWord, single)
     count()
 end
 makeHeader(10, "RESOURCES")
-makeHeader(190, "COMBAT")
+makeHeader(190, "GENERAL")
+makeHeader(199, "DEFENSE & EVADE")
+makeHeader(248, "PERFECT TRADE")
+makeHeader(268, "AUTO PARRY")
+makeHeader(338, "PARRY CHASE")
 -- (v101/v102) Universal whitelist: pick one or more players and every feature only acts on them
 makeWhitelist(195, "Universal whitelist", "universal", "Pick", true)
 makeHeader(1500, "VISUALS")
@@ -5437,7 +5501,11 @@ end
 
 -- Hitbox Expander section
 makeHeader(1400, "HITBOX EXPANDER")
-makeSwitch(1410, "Hitbox Expander", settings.hbe, setHBE, "hbe")
+local hbeSwitch = makeSwitch(1410, "Hitbox Expander", settings.hbe, setHBE, "hbe")
+KB.makeRow(1415, "HBE key", "hbeKey")
+KB.add(function() return settings.hbeKey end, function()
+    hbeSwitch(not settings.hbe)
+end)
 makeNumberBox(1420, "Hitbox size (studs)", "hbeSize", 2, 50)
 makeNumberBox(1430, "Hitbox transparency", "hbeTransparency", 0, 1)
 makeWhitelist(1440, "HBE whitelist", "hbe")
