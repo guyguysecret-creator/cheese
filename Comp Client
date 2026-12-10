@@ -770,74 +770,72 @@ pcall(function()
 end)
 
 ------------------------------------------------------------------------
--- Hitbox Expander (separate anchored box - never touches HumanoidRootPart)
+-- Hitbox Expander (HumanoidRootPart resizer, without Massless)
 ------------------------------------------------------------------------
-local BOX_NAME = "HBE_Box"
-local boxes = {} -- [character] = box part
+local hbeOrig = setmetatable({}, { __mode = "k" }) -- [hrp] = { Size, Transparency, CanCollide }
 
-local function isEnemyHBE(plr)
-    if plr == LocalPlayer then return false end
-    if inWhitelist("hbe", plr) then return false end
-    if not uniPicked(plr) then return false end
-    if settings.teamCheck and sameTeam(plr) then return false end
-    return true
+local function restoreHRP(hrp)
+    local orig = hbeOrig[hrp]
+    if not orig then return end
+    hbeOrig[hrp] = nil
+    pcall(function()
+        if hrp and hrp.Parent then
+            hrp.Size = orig.Size
+            hrp.Transparency = orig.Transparency
+            hrp.CanCollide = orig.CanCollide
+        end
+    end)
 end
 
-local function removeBox(char)
-    local box = boxes[char]
-    boxes[char] = nil
-    if box then pcall(function() box:Destroy() end) end
+local function restoreAllHBE()
+    for hrp in pairs(hbeOrig) do
+        restoreHRP(hrp)
+    end
 end
 
-local function removeAllBoxes()
-    for char in pairs(boxes) do removeBox(char) end
-end
-
-local function getBox(char)
-    local box = boxes[char]
-    if box and box.Parent == char then return box end
-    box = Instance.new("Part")
-    box.Name = BOX_NAME
-    box.Anchored = true       -- not welded to the player = no physics side effects / no freezing
-    box.CanCollide = false    -- nobody bumps into it
-    box.CanTouch = false      -- doesn't fire .Touched on anything
-    box.CanQuery = true       -- raycasts (your saber) CAN hit it
-    box.Massless = true
-    box.CastShadow = false
-    box.Material = Enum.Material.SmoothPlastic
-    box.Color = Color3.fromRGB(255, 60, 60)
-    box.Parent = char
-    boxes[char] = box
-    return box
+local function setHBE(on)
+    settings.hbe = on
+    if not on then
+        restoreAllHBE()
+    end
 end
 
 track(RunService.RenderStepped:Connect(function()
     if not settings.hbe then return end
-    local s = math.clamp(tonumber(settings.hbeSize) or 12, 2, 50)
+    local sz = math.clamp(tonumber(settings.hbeSize) or 12, 2, 50)
     local tr = math.clamp(tonumber(settings.hbeTransparency) or 0.7, 0, 1)
-    local size = Vector3.new(s, s, s)
-    local seen = {}
+    local targetSize = Vector3.new(sz, sz, sz)
+
     for _, plr in ipairs(Players:GetPlayers()) do
-        local char = plr.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hrp and hum and hum.Health > 0 and isEnemyHBE(plr) then
-            local box = getBox(char)
-            box.CFrame = hrp.CFrame
-            if box.Size ~= size then box.Size = size end
-            if box.Transparency ~= tr then box.Transparency = tr end
-            seen[char] = true
+        if plr ~= LocalPlayer then
+            local char = plr.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hrp and hrp:IsA("BasePart") then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                local alive = hum and hum.Health > 0
+                local skip = (not alive)
+                    or (settings.teamCheck and sameTeam(plr))
+                    or (not uniPicked(plr))
+                    or inWhitelist("hbe", plr)
+
+                if skip then
+                    restoreHRP(hrp)
+                else
+                    if not hbeOrig[hrp] then
+                        hbeOrig[hrp] = {
+                            Size = hrp.Size,
+                            Transparency = hrp.Transparency,
+                            CanCollide = hrp.CanCollide,
+                        }
+                    end
+                    if hrp.Size ~= targetSize then hrp.Size = targetSize end
+                    if hrp.Transparency ~= tr then hrp.Transparency = tr end
+                    if hrp.CanCollide then hrp.CanCollide = false end
+                end
+            end
         end
     end
-    for char in pairs(boxes) do
-        if not seen[char] then removeBox(char) end
-    end
 end))
-
-local function setHBE(on)
-    settings.hbe = on
-    if not on then removeAllBoxes() end
-end
 
 ------------------------------------------------------------------------
 -- Auto Parry
