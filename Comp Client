@@ -6385,7 +6385,7 @@ end
 -- NOTE: this keeps casual users out of the menu; it isn't real security (anyone
 -- who reads/edits the script on GitHub can remove it).
 ------------------------------------------------------------------------
-local PASSWORD_HASH = 1919116718
+local PASSWORD_HASH = 1815920161
 local function hashPassword(s)
     local h = 5381
     for i = 1, #s do
