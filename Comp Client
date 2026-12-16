@@ -76,7 +76,6 @@ local settings = {
     tradeAccuracy = 100,   -- %: 100 = perfect (every hit, instant, always a multi); lower = NATURAL (human-like)
     aimAssist = true,      -- Perfect trade: face them + lead your aim to where they're moving (toggle key below)
     aimAssistKey = "None", -- key that toggles Aim assist (set it in the panel)
-    chaseAroundWorld = true, -- (v134) chase multis go W + A + E (circling around them) instead of straight W + E
     caneESP = false,      -- (v132) highlight every candy cane on the map, through walls
     sabaccAssist = false,  -- (v132) Sabacc: tells you the best move while you play at a Dormitory table
     teamCheck = false,     -- (v125) ONE team check for every feature: ON = never act on your own team
@@ -2796,7 +2795,7 @@ local function startChase(plr, viaParry, viaKick) -- returns true if a chase sta
                 -- (v134) AROUND THE WORLD MULTIS: once you're on them, every multi dash goes W + A (forward-LEFT,
                 -- 45 degrees) instead of straight at them, so each W+A+E-and-click circles you around them. Your
                 -- character still FACES them for every swing. (The approach dash still goes straight at them.)
-                if settings.chaseAroundWorld and mode == "multi" and dist <= MELEE + 2 then
+                if mode == "multi" and dist <= MELEE + 2 then -- (v135) always - Parry chase only does these multis
                     dir = CFrame.Angles(0, math.rad(45), 0):VectorToWorldSpace(dir)
                 end
                 moveDir = dir
@@ -5344,7 +5343,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v134"
+hint.Text = "Ctrl+H = hide  |  v135"
 hint.Parent = frame
 
 -- Corner resize grip (drag bottom-right corner to resize)
@@ -5918,8 +5917,6 @@ makeSwitch(430, "Chase: unblock to start", settings.chaseUnblock, function(on) s
 -- (v105) extra wait after your parry animation finishes, before the chase's first hit
 makeNumberBox(434, "Chase delay (ms)", "chaseDelay", 0, 1000)
 -- (v125) chase after YOUR kick: hold block (ON) or let go of block (OFF) to make it go
--- (v134) around-the-world multis: W + A + E then click (circles them) instead of straight W + E
-makeSwitch(436.2, "Chase: around the world", settings.chaseAroundWorld, function(on) settings.chaseAroundWorld = on end, "chaseAroundWorld")
 -- (v131) only chase after a PARRY stun, never after your kick
 makeSwitch(436.5, "Chase: parry only (no kick)", settings.chaseParryOnly, function(on) settings.chaseParryOnly = on end, "chaseParryOnly")
 makeSwitch(437, "Kick chase: hold block", settings.kickChaseHold, function(on) settings.kickChaseHold = on end, "kickChaseHold")
@@ -6043,7 +6040,7 @@ do
                 "Lower = straighter, so you end up FARTHER away. Higher = harder to chase but you travel less distance.",
             } },
             { "Parry chase (multi)", {
-                "After you parry OR kick an enemy and stun them, you dash to them and multi (W, E, swing) until their stun is about to end. The camera turns to keep them in view (your normal camera at your own zoom, shift lock or not) and simply stays where it is when the chase ends - no jump or snap back.",
+                "After you parry OR kick an enemy and stun them, you dash to them and multi \"around the world\" (W + A + E, then click: each multi dash goes forward-left, so you circle them while facing them for every swing) until their stun is about to end. The camera turns to keep them in view (your normal camera at your own zoom, shift lock or not) and simply stays where it is when the chase ends - no jump or snap back.",
                 "**Chase stop key:** default {{MB2}} (right-click). Press it during a chase and it stops right there - no more hits and no bonus multi at the end (right-click also puts your block up). Ignored while your parry animation is still playing and for the first 0.3s of the chase, so blocking right after your parry doesn't cancel it. Change it in the Chase stop key box (key, combo or mouse button; Backspace = None). Otherwise it chases all the way like before, including the one bonus multi when their stun ends.",
                 "How many multis (v110): if they DON'T evade and stay stuck next to you, it packs in {{5}} multis before their stun ends. If they evade away it aims for {{3}} (time goes into dashing after them). After an evade it swings on arrival a bit earlier and multis at the game's minimum gap (Multi delay is ignored there). High ping / off-region: from about 100ms (Roblox stats) Multi delay is skipped, it aims ahead by your ping and swings on arrival a little earlier. It always multis (dash-cancel); a plain swing is only used when the dash is on cooldown or you have no Force. Very high ping can still fit fewer. (v117) After an evade: it walks toward them WHILE your parry plays (the parry still finishes), and (v118) the bonus hit after their stun only goes out if it can go out at once (the slow, late one was the one that got parried). The {{F9}} console prints one line per chase starting with [Comp Client]: hits sent, whether they evaded, distance and ping. (v122) It goes at full pace (no Multi delay) until 5 / 3 are out, and it always tries for at least {{2}}: until the 2nd hit is out it allows a hit right at the end of their stun, and the bonus hit gets its full time. After your parry it waits a short 0.25s cooldown, then goes. It never keeps hitting after their stun is over (apart from the one bonus multi), so it can't hand them a free parry. A short stun or high ping can fit fewer.",
                 "It starts on a fresh stun up to about 1.8 seconds after your own parry (someone close who attacked recently and is facing you), or up to about 1.2 seconds after your kick (someone close in front of you). The long window covers lag: the stun has to travel from them to the server to you.",
@@ -6067,9 +6064,6 @@ do
                 "(v126) After your parry the chase waits a short cooldown ({{0.25}}s, like a real player's little delay after a parry), then ends the parry and starts. Waiting for the WHOLE parry animation used up their stun and sometimes gave zero hits. Chase: instant ON skips even that.",
                 "Chase delay: extra wait after the parry animation before the first hit. Range {{0}} to {{1000}}, default {{0}}. Higher = looks more natural, but less of their stun is left to hit them in.",
                 "Only after a parry; a chase after your own kick starts as before. While your parry plays the camera already turns onto them, so the chase goes the instant the parry ends.",
-            } },
-            { "Chase: around the world", {
-                "ON (default): every chase multi is W + A + E then click - the dash goes forward-LEFT, so you circle around them as you multi (\"around the world\"). Your character still faces them for each swing. OFF: straight W + E multis at them.",
             } },
             { "Chase: parry only (no kick)", {
                 "OFF (default): the chase starts after your parry OR your kick stuns someone. ON: only after a PARRY stun - a stun from your kick never starts a chase.",
