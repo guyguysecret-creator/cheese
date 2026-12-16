@@ -990,7 +990,11 @@ for _, id in ipairs({
 }) do ATTACK_IDS[tostring(id)] = true end
 
 -- the kick uses the "ParryBreak" animation (Client.Components.Lightsaber.States.Combat.Kicking)
-local KICK_ID = "13552157283"
+-- (v136) THE ANTI-KICK FIX: the game swapped its kick ("ParryBreak") animation from 13552157283 to
+-- 94406345749266, so Anti-kick (and the chase-after-kick, ESP kick cooldown) never saw a kick any more.
+-- Both ids count as a kick now, so it keeps working whichever one a server is running.
+local KICK_ID = "94406345749266"
+AP.KICK_IDS = { ["94406345749266"] = true, ["13552157283"] = true }
 local DASH_ID = "6302511048" -- Dash_Animation (force dash, E)
 -- FLIPS and rolls: while someone flips, their blade whips around their body - that is not a swing.
 local FLIP_IDS = {}
@@ -1087,7 +1091,7 @@ local function findAttackTrack(char)
         if okId and id then
             -- a KICK wins over everything: the swing animation that was playing a moment
             -- earlier can still be fading out and used to hide the kick from us
-            if id == KICK_ID then return trk, true, false end
+            if AP.KICK_IDS[id] then return trk, true, false end
             if ATTACK_IDS[id] then
                 -- fast combos: the old swing is still fading while the next one starts.
                 -- Always follow the NEWEST one (smallest TimePosition) so we never flip
@@ -1949,7 +1953,7 @@ do
                 if not animator then return end
                 track(animator.AnimationPlayed:Connect(function(t)
                     local ok, id = pcall(function() return string.match(t.Animation.AnimationId, "%d+") end)
-                    if ok and id == KICK_ID then
+                    if ok and AP.KICK_IDS[id] then
                         -- Anti-kick: note "a kick just started near me" the instant it does
                         -- (event-driven, so it's set before the stun can possibly arrive)
                         local mine = LocalPlayer.Character
@@ -4160,7 +4164,7 @@ do
                                         if not seenTrack[trk] then seenTrack[trk] = true; parryAt[plr] = os.clock() end
                                     elseif ESP_BLOCK[id] then
                                         blocking = true
-                                    elseif id == KICK_ID then
+                                    elseif AP.KICK_IDS[id] then
                                         if not seenTrack[trk] then seenTrack[trk] = true; kickAt[plr] = os.clock() end
                                     end
                                 end
@@ -4493,90 +4497,308 @@ do
     SB.box = box
 
     local GOOD, BAD, GOLD = "#5aff78", "#ff6464", "#e6c84f"
+    -- (v137) WIN-CHANCE ENGINE. Plays to WIN, not to look normal:
+    --   * every card is one of 8 kinds per family: 1-6, S (Sylop), I (Impostor)
+    --   * DIST[a][b] = every final score a hand can end on (Impostors = every dice roll, best pick)
+    --   * your opponents: simulated from the cards nobody has seen yet, each playing the best they can with
+    --     the draws left in the round -> the spread of scores they'll probably end on
+    --   * you: looks ahead over EVERY draw left in the round and picks what gives the highest chance that
+    --     your final hand beats all of them (draws cost 1 chip each, so with 0 chips it can only stand)
+    local CL = { 1, 2, 3, 4, 5, 6, "S", "I" }
+    local MAXC = 3 -- SabaccConstants.GAME.MAX_ROUND_CYCLES
+    local function cls(c)
+        if not c then return nil end
+        if c.isImpostor then return "I" elseif c.isSylop then return "S" end
+        return c.value
+    end
+    local function kindText(k)
+        if k == "I" then return "Impostor" elseif k == "S" then return "Sylop" end
+        return tostring(k)
+    end
+    -- every final score (and its chance) for a hand of kinds a (sand) + b (blood)
+    local DIST = {}
+    local function dist(a, b)
+        local ka, kb = tostring(a), tostring(b)
+        DIST[ka] = DIST[ka] or {}
+        if DIST[ka][kb] then return DIST[ka][kb] end
+        local agg = {}
+        local function add(s, p) agg[s] = (agg[s] or 0) + p end
+        if a ~= "I" and b ~= "I" then
+            add(base(a, b), 1)
+        elseif a == "I" and b ~= "I" then
+            for d1 = 1, 6 do for d2 = 1, 6 do add(math.min(base(d1, b), base(d2, b)), 1 / 36) end end
+        elseif b == "I" and a ~= "I" then
+            for d1 = 1, 6 do for d2 = 1, 6 do add(math.min(base(a, d1), base(a, d2)), 1 / 36) end end
+        else
+            for a1 = 1, 6 do for a2 = 1, 6 do for b1 = 1, 6 do for b2 = 1, 6 do
+                add(math.min(base(a1, b1), base(a1, b2), base(a2, b1), base(a2, b2)), 1 / 1296)
+            end end end end
+        end
+        local list = {}
+        for s, p in pairs(agg) do list[#list + 1] = { s = s, p = p } end
+        DIST[ka][kb] = list
+        return list
+    end
+    local function meanScore(a, b)
+        local m = 0
+        for _, e in ipairs(dist(a, b)) do m += e.s * e.p end
+        return m
+    end
+    -- how many of each kind are still unseen in a family
+    local function poolOf(family, seen)
+        local cnt = { [1] = 3, [2] = 3, [3] = 3, [4] = 3, [5] = 3, [6] = 3, S = 1, I = 3 }
+        for _, c in ipairs(seen) do
+            if known(c) and c.family == family then
+                local k = cls(c)
+                if cnt[k] and cnt[k] > 0 then cnt[k] -= 1 end
+            end
+        end
+        local list, tot = {}, 0
+        for _, k in ipairs(CL) do
+            if cnt[k] > 0 then list[#list + 1] = { k = k, n = cnt[k] }; tot += cnt[k] end
+        end
+        for _, e in ipairs(list) do e.p = e.n / tot end
+        return list, tot
+    end
+    local function sampleKind(pool)
+        local r = math.random()
+        for _, e in ipairs(pool) do
+            r -= e.p
+            if r <= 0 then return e.k end
+        end
+        return pool[#pool] and pool[#pool].k or 1
+    end
+
+    local cache = { key = nil }
+    local function solve(gs, sab, me, nOpp, sandPool, bloodPool, oppFixed, L)
+        -- E: expected final score with r draws left, best play (how a sensible opponent plays)
+        local Em = {}
+        local function E(a, b, r)
+            local key = tostring(a) .. "|" .. tostring(b) .. "|" .. r
+            if Em[key] then return Em[key] end
+            local v = meanScore(a, b)
+            if r > 0 then
+                local stay = E(a, b, r - 1)
+                v = stay
+                local ds = 0
+                for _, e in ipairs(sandPool) do ds += e.p * math.min(E(e.k, b, r - 1), stay) end
+                local db = 0
+                for _, e in ipairs(bloodPool) do db += e.p * math.min(E(a, e.k, r - 1), stay) end
+                v = math.min(v, ds, db)
+            end
+            Em[key] = v
+            return v
+        end
+        -- simulate one opponent: start hand (random or known), then play the draws left the E way
+        local function simOpp(fixA, fixB)
+            local a = fixA or sampleKind(sandPool)
+            local b = fixB or sampleKind(bloodPool)
+            for r = L, 1, -1 do
+                local stay = E(a, b, r - 1)
+                local ds, db = 0, 0
+                for _, e in ipairs(sandPool) do ds += e.p * math.min(E(e.k, b, r - 1), stay) end
+                for _, e in ipairs(bloodPool) do db += e.p * math.min(E(a, e.k, r - 1), stay) end
+                if ds < stay - 0.5 and ds <= db then
+                    local c = sampleKind(sandPool)
+                    if E(c, b, r - 1) < stay then a = c end
+                elseif db < stay - 0.5 then
+                    local c = sampleKind(bloodPool)
+                    if E(a, c, r - 1) < stay then b = c end
+                end
+            end
+            -- one final score from that hand
+            local d, x = dist(a, b), math.random()
+            for _, e in ipairs(d) do
+                x -= e.p
+                if x <= 0 then return e.s end
+            end
+            return d[#d].s
+        end
+        local N = 400
+        local randomOpp = {}
+        for i = 1, N do randomOpp[i] = simOpp(nil, nil) end
+        table.sort(randomOpp)
+        local fixedOpps = {}
+        for _, f in ipairs(oppFixed) do
+            local arr = {}
+            for i = 1, 200 do arr[i] = simOpp(f[1], f[2]) end
+            table.sort(arr)
+            fixedOpps[#fixedOpps + 1] = arr
+        end
+        -- chance one opponent from sample list `arr` ends WORSE than score s (ties count half)
+        local function beats(arr, s)
+            local lo, hi = 0, 0
+            for _, x in ipairs(arr) do
+                if x < s then lo += 1 elseif x == s then hi += 1 end
+            end
+            return (#arr - lo - hi + hi * 0.5) / #arr
+        end
+        local nRandom = math.max(0, nOpp - #fixedOpps)
+        local winMemo = {}
+        local function winAt(s)
+            if winMemo[s] then return winMemo[s] end
+            local w = beats(randomOpp, s) ^ nRandom
+            for _, arr in ipairs(fixedOpps) do w *= beats(arr, s) end
+            winMemo[s] = w
+            return w
+        end
+        -- W: YOUR chance to win with r draws left, best play
+        local Wm = {}
+        local canDraw = (tonumber(me.chips) or 1) >= 1
+        local function Wend(a, b)
+            local w = 0
+            for _, e in ipairs(dist(a, b)) do w += e.p * winAt(e.s) end
+            return w
+        end
+        local function W(a, b, r)
+            local key = tostring(a) .. "|" .. tostring(b) .. "|" .. r
+            if Wm[key] then return Wm[key] end
+            local v = Wend(a, b)
+            if r > 0 then
+                local stay = W(a, b, r - 1)
+                v = stay
+                if canDraw then
+                    local ds, db = 0, 0
+                    for _, e in ipairs(sandPool) do ds += e.p * math.max(W(e.k, b, r - 1), stay) end
+                    for _, e in ipairs(bloodPool) do db += e.p * math.max(W(a, e.k, r - 1), stay) end
+                    v = math.max(v, ds, db)
+                end
+            end
+            Wm[key] = v
+            return v
+        end
+        return { W = W, winAt = winAt, canDraw = canDraw }
+    end
+
+    local function pct(x) return ("%d%%"):format(math.floor((x or 0) * 100 + 0.5)) end
     local function advice(sab)
         local gs = sab.gameState
         if not gs or not gs.players then return nil end
         local me
-        for _, p in ipairs(gs.players) do if p.userId == LocalPlayer.UserId then me = p end end
+        local others = {}
+        for _, p in ipairs(gs.players) do
+            if p.userId == LocalPlayer.UserId then me = p
+            elseif not p.isEliminated then others[#others + 1] = p end
+        end
         if not me then return nil end
         local sc, bc = sab.sandCard, sab.bloodCard
         local lines = {}
-        local cur = handScore(sc, bc)
-        lines[#lines + 1] = ('<b>SABACC ASSIST</b>   Sand <font color="%s">%s</font>  Blood <font color="#ff5a5a">%s</font>  =  <b>%s</b>')
-            :format(GOLD, cardText(sc), cardText(bc), label(cur))
+        lines[#lines + 1] = ('<b>SABACC</b>  Sand <font color="%s">%s</font>  Blood <font color="#ff5a5a">%s</font>  =  <b>%s</b>')
+            :format(GOLD, cardText(sc), cardText(bc), label(handScore(sc, bc)))
         local state = gs.state
-        -- IMPOSTOR: pick the dice that make the best hand
-        if state == "ImpostorChoice" and sab.impostorDice and sc and bc then
+        if not (sc and bc) then
+            lines[#lines + 1] = ('<font color="#aaaaaa">%s</font>'):format(tostring(state))
+            return table.concat(lines, "\n")
+        end
+
+        -- what's been seen: your cards, the card you're holding, both discard piles, and any opponent
+        -- card the game happens to send us
+        local seen = { sc, bc, sab.pendingCard }
+        for _, c in ipairs(gs.sandDiscard or {}) do seen[#seen + 1] = c end
+        for _, c in ipairs(gs.bloodDiscard or {}) do seen[#seen + 1] = c end
+        local oppFixed = {}
+        for _, p in ipairs(others) do
+            if known(p.sandCard) then seen[#seen + 1] = p.sandCard end
+            if known(p.bloodCard) then seen[#seen + 1] = p.bloodCard end
+            if known(p.sandCard) and known(p.bloodCard) then
+                oppFixed[#oppFixed + 1] = { cls(p.sandCard), cls(p.bloodCard) }
+            end
+        end
+        local sandPool = poolOf("Sand", seen)
+        local bloodPool = poolOf("Blood", seen)
+        local cyc = math.clamp(tonumber(gs.roundCycle) or 1, 1, MAXC)
+        local L = MAXC - cyc + 1 -- draws left this round, counting this turn
+        local nOpp = math.max(1, #others)
+        local key = table.concat({ tostring(gs.roundNumber), cyc, tostring(cls(sc)), tostring(cls(bc)),
+            #seen, nOpp, #oppFixed, tostring(me.chips) }, ":")
+        if cache.key ~= key then
+            cache.key = key
+            cache.S = solve(gs, sab, me, nOpp, sandPool, bloodPool, oppFixed, L)
+        end
+        local S = cache.S
+        local a, b = cls(sc), cls(bc)
+        if #oppFixed > 0 then
+            lines[#lines + 1] = ('<font color="%s">reading %d opponent hand(s) directly</font>'):format(GOLD, #oppFixed)
+        end
+
+        -- IMPOSTOR: pick the dice that win most often
+        if state == "ImpostorChoice" and sab.impostorDice then
             local sd, bd = sab.impostorDice.sandDice, sab.impostorDice.bloodDice
             local sOpts = sd and { sd.die1, sd.die2 } or { v(sc) }
             local bOpts = bd and { bd.die1, bd.die2 } or { v(bc) }
-            local best, bs, bb = math.huge, nil, nil
-            for _, a in ipairs(sOpts) do for _, b in ipairs(bOpts) do
-                local s = base(a, b)
-                if s < best then best, bs, bb = s, a, b end
+            local bestW, bs, bb, bestS = -1, nil, nil, nil
+            for _, x in ipairs(sOpts) do for _, y in ipairs(bOpts) do
+                local s = base(x, y)
+                local w = S.winAt(s)
+                if w > bestW or (w == bestW and s < bestS) then bestW, bs, bb, bestS = w, x, y, s end
             end end
             local pick = {}
             if sd then pick[#pick + 1] = ("Sand die <b>%s</b>"):format(tostring(bs)) end
             if bd then pick[#pick + 1] = ("Blood die <b>%s</b>"):format(tostring(bb)) end
-            lines[#lines + 1] = ('<font color="%s"><b>PICK: %s</b></font>  -> %s'):format(GOOD, table.concat(pick, ", "), label(best))
+            lines[#lines + 1] = ('<font color="%s"><b>PICK: %s</b></font>  -> %s  (win %s)'):format(GOOD, table.concat(pick, ", "), label(bestS), pct(bestW))
             return table.concat(lines, "\n")
         end
         if state ~= "Playing" then
-            lines[#lines + 1] = ('<font color="#aaaaaa">%s</font>'):format(tostring(state))
+            lines[#lines + 1] = ('<font color="#aaaaaa">%s  |  win chance with this hand ~%s</font>'):format(tostring(state), pct(S.W(a, b, 0)))
             return table.concat(lines, "\n")
         end
-        -- JUST DREW A CARD: keep it or discard it?
-        if sab.pendingCard and sc and bc then
-            local p = sab.pendingCard
+
+        -- JUST DREW: keep or discard (whichever wins more over the rest of the round)
+        if sab.pendingCard then
+            local p = cls(sab.pendingCard)
             local isSand = sab.pendingIsSand
-            local keep = isSand and handScore(p, bc) or handScore(sc, p)
-            if keep < cur then
-                lines[#lines + 1] = ('<font color="%s"><b>KEEP the %s</b></font>  -> %s'):format(GOOD, cardText(p), label(keep))
+            local wKeep = isSand and S.W(p, b, L - 1) or S.W(a, p, L - 1)
+            local wOld = S.W(a, b, L - 1)
+            if wKeep > wOld then
+                lines[#lines + 1] = ('<font color="%s"><b>KEEP the %s</b></font>  (win %s vs %s)'):format(GOOD, kindText(p), pct(wKeep), pct(wOld))
             else
-                lines[#lines + 1] = ('<font color="%s"><b>DISCARD the %s</b></font>  (keep your %s)'):format(BAD, cardText(p), cardText(isSand and sc or bc))
+                lines[#lines + 1] = ('<font color="%s"><b>DISCARD the %s</b></font>  (win %s vs %s)'):format(BAD, kindText(p), pct(wOld), pct(wKeep))
             end
             return table.concat(lines, "\n")
         end
+
         local turn = gs.players[gs.currentTurnIndex]
-        if not turn or turn.userId ~= LocalPlayer.UserId then
-            lines[#lines + 1] = '<font color="#aaaaaa">waiting for your turn...</font>'
-            return table.concat(lines, "\n")
-        end
-        if not (sc and bc) then return table.concat(lines, "\n") end
-        -- YOUR TURN: stand, or which pile to draw from?
-        local seen = { sc, bc }
-        for _, c in ipairs(gs.sandDiscard or {}) do seen[#seen + 1] = c end
-        for _, c in ipairs(gs.bloodDiscard or {}) do seen[#seen + 1] = c end
-        local opts = {}
-        local function addOpt(name, cards, isSand)
-            if #cards == 0 then return end
-            local tot = 0
-            for _, c in ipairs(cards) do
-                local s = isSand and handScore(c, bc) or handScore(sc, c)
-                tot += math.min(cur, s)
+        local myTurn = turn and turn.userId == LocalPlayer.UserId
+        -- every option this turn, scored as YOUR WIN CHANCE over the rest of the round
+        local stay = S.W(a, b, L - 1)
+        local opts = { { name = "STAND", w = stay } }
+        if S.canDraw then
+            local function exact(name, c, isSand)
+                local k = cls(c)
+                local w = math.max(isSand and S.W(k, b, L - 1) or S.W(a, k, L - 1), stay)
+                opts[#opts + 1] = { name = name, w = w }
             end
-            opts[#opts + 1] = { name = name, score = tot / #cards, exact = #cards == 1 }
+            local function blind(name, pool, isSand)
+                local w = 0
+                for _, e in ipairs(pool) do
+                    w += e.p * math.max(isSand and S.W(e.k, b, L - 1) or S.W(a, e.k, L - 1), stay)
+                end
+                opts[#opts + 1] = { name = name, w = w }
+            end
+            local sdt = gs.sandDiscard and gs.sandDiscard[#gs.sandDiscard]
+            local bdt = gs.bloodDiscard and gs.bloodDiscard[#gs.bloodDiscard]
+            if known(sdt) then exact(("Sand DISCARD (%s)"):format(cardText(sdt)), sdt, true) end
+            if known(bdt) then exact(("Blood DISCARD (%s)"):format(cardText(bdt)), bdt, false) end
+            local sTop = gs.sandDeck and gs.sandDeck[1]
+            local bTop = gs.bloodDeck and gs.bloodDeck[1]
+            if known(sTop) then exact(("Sand deck (next is %s!)"):format(cardText(sTop)), sTop, true)
+            elseif gs.sandDeck == nil or #gs.sandDeck > 0 then blind("Sand deck", sandPool, true) end
+            if known(bTop) then exact(("Blood deck (next is %s!)"):format(cardText(bTop)), bTop, false)
+            elseif gs.bloodDeck == nil or #gs.bloodDeck > 0 then blind("Blood deck", bloodPool, false) end
         end
-        local sdt = gs.sandDiscard and gs.sandDiscard[#gs.sandDiscard]
-        local bdt = gs.bloodDiscard and gs.bloodDiscard[#gs.bloodDiscard]
-        if known(sdt) then addOpt(("Sand discard (%s)"):format(cardText(sdt)), { sdt }, true) end
-        if known(bdt) then addOpt(("Blood discard (%s)"):format(cardText(bdt)), { bdt }, false) end
-        local sTop = gs.sandDeck and gs.sandDeck[1]
-        local bTop = gs.bloodDeck and gs.bloodDeck[1]
-        if known(sTop) then addOpt(("Sand deck (next is %s!)"):format(cardText(sTop)), { sTop }, true)
-        else addOpt("Sand deck", unseen("Sand", seen), true) end
-        if known(bTop) then addOpt(("Blood deck (next is %s!)"):format(cardText(bTop)), { bTop }, false)
-        else addOpt("Blood deck", unseen("Blood", seen), false) end
-        table.sort(opts, function(a, b) return a.score < b.score end)
+        table.sort(opts, function(x, y) return x.w > y.w end)
         local best = opts[1]
-        if cur < 400 or not best or cur - best.score < 3 then
-            lines[#lines + 1] = ('<font color="%s"><b>STAND</b></font>  - your hand is as good as it gets this turn'):format(GOOD)
+        local head = myTurn and "" or '<font color="#aaaaaa">(not your turn yet)</font>  '
+        if best.name == "STAND" then
+            lines[#lines + 1] = ('%s<font color="%s"><b>STAND</b></font>   win chance <b>%s</b>'):format(head, GOOD, pct(best.w))
         else
-            lines[#lines + 1] = ('<font color="%s"><b>DRAW: %s</b></font>  (costs 1 chip)'):format(GOOD, best.name)
+            lines[#lines + 1] = ('%s<font color="%s"><b>DRAW: %s</b></font>   win chance <b>%s</b>'):format(head, GOOD, best.name, pct(best.w))
         end
-        for i = 2, math.min(#opts, 3) do
-            lines[#lines + 1] = ('<font color="#aaaaaa">  then: %s</font>'):format(opts[i].name)
+        for i = 2, math.min(#opts, 4) do
+            lines[#lines + 1] = ('<font color="#aaaaaa">   %s  %s</font>'):format(opts[i].name, pct(opts[i].w))
         end
+        lines[#lines + 1] = ('<font color="#777777">draw %d of %d this round  |  %d opponent(s)%s</font>')
+            :format(cyc, MAXC, nOpp, S.canDraw and "" or "  |  no chips: can only stand")
         return table.concat(lines, "\n")
     end
 
@@ -5343,7 +5565,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v135"
+hint.Text = "Ctrl+H = hide  |  v137"
 hint.Parent = frame
 
 -- Corner resize grip (drag bottom-right corner to resize)
@@ -6134,7 +6356,8 @@ do
                 "Sit at a Sabacc table in the Dormitory and a panel at the top of your screen tells you the best move: which pile to draw from (or STAND), whether to KEEP or DISCARD the card you just drew, and which dice to pick for an Impostor.",
                 "How you win: both your cards the same value = Sabacc. Best: two Sylops (Pure), then Sylop + any card, then pairs - a LOWER pair beats a higher one (1/1 beats 6/6). Without Sabacc, the smallest difference between your two cards wins, then the smaller total.",
                 "Sylop = copies your other card. Impostor = at the reveal you roll two dice and pick one as its value. Drawing costs 1 chip; the assist only says draw when it's worth it.",
-                "It counts the cards it has seen (your cards and both discard piles) to judge the face-down decks. If the game ever sends the next deck card, the panel tells you exactly what it is.",
+                "(v137) It plays to WIN: it simulates what your opponents will probably end up with (from the cards nobody has seen yet, with the draws left in the round) and looks ahead over every draw you have left, then shows the move with the highest WIN CHANCE, plus the % for the other options. Keep / discard and the Impostor dice are picked the same way.",
+                "It counts the cards it has seen (your cards, the card you drew and both discard piles). If the game ever sends an opponent's cards or the next deck card, it uses them directly and says so.",
             } },
             { "Camera turn speed (4-60)", {
                 "When Parry chase, Perfect trade, Auto Parry (from behind) or Stun evade turn you, the camera now turns SMOOTHLY instead of snapping. Your character still turns instantly, so moves always go out facing the right way.",
