@@ -4467,7 +4467,7 @@ do
     local sg = Instance.new("ScreenGui")
     sg.Name = "CompClient_Sabacc"
     sg.ResetOnSpawn = false
-    sg.DisplayOrder = 50
+    sg.DisplayOrder = 10000 -- (v138) above the game's Sabacc UI, so the glow outline is never hidden behind it
     if not pcall(function() sg.Parent = hui end) then sg.Parent = LocalPlayer:WaitForChild("PlayerGui") end
     SB.gui = sg
     local box = Instance.new("Frame")
@@ -4672,6 +4672,7 @@ do
 
     local function pct(x) return ("%d%%"):format(math.floor((x or 0) * 100 + 0.5)) end
     local function advice(sab)
+        SB.targets = {} -- (v138) which game buttons to outline: { {parent, child}, ... }
         local gs = sab.gameState
         if not gs or not gs.players then return nil end
         local me
@@ -4735,6 +4736,8 @@ do
             local pick = {}
             if sd then pick[#pick + 1] = ("Sand die <b>%s</b>"):format(tostring(bs)) end
             if bd then pick[#pick + 1] = ("Blood die <b>%s</b>"):format(tostring(bb)) end
+            if sd then SB.targets[#SB.targets + 1] = { "SandRow", (bs == sd.die1) and "Die1" or "Die2" } end
+            if bd then SB.targets[#SB.targets + 1] = { "BloodRow", (bb == bd.die1) and "Die1" or "Die2" } end
             lines[#lines + 1] = ('<font color="%s"><b>PICK: %s</b></font>  -> %s  (win %s)'):format(GOOD, table.concat(pick, ", "), label(bestS), pct(bestW))
             return table.concat(lines, "\n")
         end
@@ -4749,6 +4752,7 @@ do
             local isSand = sab.pendingIsSand
             local wKeep = isSand and S.W(p, b, L - 1) or S.W(a, p, L - 1)
             local wOld = S.W(a, b, L - 1)
+            SB.targets[1] = { "PendingChoices", (wKeep > wOld) and "KeepNew" or "Discard" }
             if wKeep > wOld then
                 lines[#lines + 1] = ('<font color="%s"><b>KEEP the %s</b></font>  (win %s vs %s)'):format(GOOD, kindText(p), pct(wKeep), pct(wOld))
             else
@@ -4761,33 +4765,34 @@ do
         local myTurn = turn and turn.userId == LocalPlayer.UserId
         -- every option this turn, scored as YOUR WIN CHANCE over the rest of the round
         local stay = S.W(a, b, L - 1)
-        local opts = { { name = "STAND", w = stay } }
+        local opts = { { name = "STAND", w = stay, target = { "StandRow", "StandButton" } } }
         if S.canDraw then
-            local function exact(name, c, isSand)
+            local function exact(name, c, isSand, pile)
                 local k = cls(c)
                 local w = math.max(isSand and S.W(k, b, L - 1) or S.W(a, k, L - 1), stay)
-                opts[#opts + 1] = { name = name, w = w }
+                opts[#opts + 1] = { name = name, w = w, target = { "CardDecks", pile } }
             end
-            local function blind(name, pool, isSand)
+            local function blind(name, pool, isSand, pile)
                 local w = 0
                 for _, e in ipairs(pool) do
                     w += e.p * math.max(isSand and S.W(e.k, b, L - 1) or S.W(a, e.k, L - 1), stay)
                 end
-                opts[#opts + 1] = { name = name, w = w }
+                opts[#opts + 1] = { name = name, w = w, target = { "CardDecks", pile } }
             end
             local sdt = gs.sandDiscard and gs.sandDiscard[#gs.sandDiscard]
             local bdt = gs.bloodDiscard and gs.bloodDiscard[#gs.bloodDiscard]
-            if known(sdt) then exact(("Sand DISCARD (%s)"):format(cardText(sdt)), sdt, true) end
-            if known(bdt) then exact(("Blood DISCARD (%s)"):format(cardText(bdt)), bdt, false) end
+            if known(sdt) then exact(("Sand DISCARD (%s)"):format(cardText(sdt)), sdt, true, "SandDiscardPile") end
+            if known(bdt) then exact(("Blood DISCARD (%s)"):format(cardText(bdt)), bdt, false, "BloodDiscardPile") end
             local sTop = gs.sandDeck and gs.sandDeck[1]
             local bTop = gs.bloodDeck and gs.bloodDeck[1]
-            if known(sTop) then exact(("Sand deck (next is %s!)"):format(cardText(sTop)), sTop, true)
-            elseif gs.sandDeck == nil or #gs.sandDeck > 0 then blind("Sand deck", sandPool, true) end
-            if known(bTop) then exact(("Blood deck (next is %s!)"):format(cardText(bTop)), bTop, false)
-            elseif gs.bloodDeck == nil or #gs.bloodDeck > 0 then blind("Blood deck", bloodPool, false) end
+            if known(sTop) then exact(("Sand deck (next is %s!)"):format(cardText(sTop)), sTop, true, "SandPile")
+            elseif gs.sandDeck == nil or #gs.sandDeck > 0 then blind("Sand deck", sandPool, true, "SandPile") end
+            if known(bTop) then exact(("Blood deck (next is %s!)"):format(cardText(bTop)), bTop, false, "BloodPile")
+            elseif gs.bloodDeck == nil or #gs.bloodDeck > 0 then blind("Blood deck", bloodPool, false, "BloodPile") end
         end
         table.sort(opts, function(x, y) return x.w > y.w end)
         local best = opts[1]
+        if myTurn and best.target then SB.targets[1] = best.target end -- (v138) outline it on your turn only
         local head = myTurn and "" or '<font color="#aaaaaa">(not your turn yet)</font>  '
         if best.name == "STAND" then
             lines[#lines + 1] = ('%s<font color="%s"><b>STAND</b></font>   win chance <b>%s</b>'):format(head, GOOD, pct(best.w))
@@ -4822,6 +4827,92 @@ do
             end
         end
         box.Visible = show
+        if not show then SB.targets = {} end
+    end))
+
+    -- (v138) GLOW OUTLINE on the game's own button you should press: a thick pulsing green frame drawn
+    -- exactly over it (Stand, a card pile, Keep / Discard, or the Impostor die), following it every frame.
+    sg.IgnoreGuiInset = true
+    local GuiService = game:GetService("GuiService")
+    local glows = {}
+    for i = 1, 2 do
+        local f = Instance.new("Frame")
+        f.Name = "CompClient_Glow"
+        f.BackgroundTransparency = 1
+        f.Visible = false
+        f.ZIndex = 50
+        f.Parent = sg
+        Instance.new("UICorner", f).CornerRadius = UDim.new(0, 8)
+        local s = Instance.new("UIStroke", f)
+        s.Thickness = 5
+        s.Color = Color3.fromRGB(90, 255, 120)
+        s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        local inner = Instance.new("Frame")
+        inner.Size = UDim2.fromScale(1, 1)
+        inner.BackgroundColor3 = Color3.fromRGB(90, 255, 120)
+        inner.BackgroundTransparency = 0.8
+        inner.BorderSizePixel = 0
+        inner.Parent = f
+        Instance.new("UICorner", inner).CornerRadius = UDim.new(0, 8)
+        glows[i] = { f = f, s = s, inner = inner }
+    end
+    local found = {} -- [parent|child] = instance (re-searched when it goes away)
+    local function findUI(parentName, childName)
+        local key = parentName .. "|" .. childName
+        local inst = found[key]
+        if inst and inst.Parent and inst:IsDescendantOf(game) then return inst end
+        found[key] = nil
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if not pg then return nil end
+        for _, d in ipairs(pg:GetDescendants()) do
+            if d.Name == childName and d:IsA("GuiObject") and d:FindFirstAncestor(parentName) then
+                found[key] = d
+                return d
+            end
+        end
+        return nil
+    end
+    local function onScreen(g)
+        local okV, vis = pcall(function()
+            local x = g
+            while x and x:IsA("GuiObject") do
+                if not x.Visible then return false end
+                x = x.Parent
+            end
+            local sgx = g:FindFirstAncestorWhichIsA("ScreenGui")
+            return sgx == nil or sgx.Enabled
+        end)
+        return okV and vis
+    end
+    local searchAcc = 0
+    local current = {}
+    track(RunService.RenderStepped:Connect(function(dt)
+        searchAcc += dt
+        if searchAcc >= 0.2 then
+            searchAcc = 0
+            current = {}
+            for _, tg in ipairs(SB.targets or {}) do
+                local g = findUI(tg[1], tg[2])
+                if g then current[#current + 1] = g end
+            end
+        end
+        local pulse = 0.25 + 0.25 * math.sin(os.clock() * 8)
+        for i, gl in ipairs(glows) do
+            local g = current[i]
+            if g and settings.sabaccAssist and onScreen(g) then
+                local inset = Vector2.zero
+                local sgx = g:FindFirstAncestorWhichIsA("ScreenGui")
+                if sgx and not sgx.IgnoreGuiInset then inset = GuiService:GetGuiInset() end
+                local pos, size = g.AbsolutePosition + inset, g.AbsoluteSize
+                gl.f.Position = UDim2.fromOffset(pos.X - 4, pos.Y - 4)
+                gl.f.Size = UDim2.fromOffset(size.X + 8, size.Y + 8)
+                gl.s.Transparency = pulse
+                gl.inner.BackgroundTransparency = 0.75 + pulse * 0.4
+                gl.f.Visible = true
+            else
+                gl.f.Visible = false
+            end
+        end
     end))
 end
 
@@ -5565,7 +5656,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v137"
+hint.Text = "Ctrl+H = hide  |  v138"
 hint.Parent = frame
 
 -- Corner resize grip (drag bottom-right corner to resize)
@@ -6357,6 +6448,7 @@ do
                 "How you win: both your cards the same value = Sabacc. Best: two Sylops (Pure), then Sylop + any card, then pairs - a LOWER pair beats a higher one (1/1 beats 6/6). Without Sabacc, the smallest difference between your two cards wins, then the smaller total.",
                 "Sylop = copies your other card. Impostor = at the reveal you roll two dice and pick one as its value. Drawing costs 1 chip; the assist only says draw when it's worth it.",
                 "(v137) It plays to WIN: it simulates what your opponents will probably end up with (from the cards nobody has seen yet, with the draws left in the round) and looks ahead over every draw you have left, then shows the move with the highest WIN CHANCE, plus the % for the other options. Keep / discard and the Impostor dice are picked the same way.",
+                "(v138) The button you should press glows: a pulsing green outline right on the game's own Stand button, the card pile to draw from, Keep / Discard, or the Impostor die to pick. Draw / Stand only glow on your turn.",
                 "It counts the cards it has seen (your cards, the card you drew and both discard piles). If the game ever sends an opponent's cards or the next deck card, it uses them directly and says so.",
             } },
             { "Camera turn speed (4-60)", {
