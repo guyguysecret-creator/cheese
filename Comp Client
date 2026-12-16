@@ -76,7 +76,8 @@ local settings = {
     tradeAccuracy = 100,   -- %: 100 = perfect (every hit, instant, always a multi); lower = NATURAL (human-like)
     aimAssist = true,      -- Perfect trade: face them + lead your aim to where they're moving (toggle key below)
     aimAssistKey = "None", -- key that toggles Aim assist (set it in the panel)
-    caneESP = false,       -- (v132) highlight every candy cane on the map, through walls
+    chaseAroundWorld = true, -- (v134) chase multis go W + A + E (circling around them) instead of straight W + E
+    caneESP = false,      -- (v132) highlight every candy cane on the map, through walls
     sabaccAssist = false,  -- (v132) Sabacc: tells you the best move while you play at a Dormitory table
     teamCheck = false,     -- (v125) ONE team check for every feature: ON = never act on your own team
     parryChaseKey = "None", -- key that toggles Parry chase (set it in the panel)
@@ -2792,6 +2793,12 @@ local function startChase(plr, viaParry, viaKick) -- returns true if a chase sta
             local to = Vector3.new(aim.X - mh.Position.X, 0, aim.Z - mh.Position.Z)
             if to.Magnitude > AP.CLOSE_HOLD then -- (v113) on your head: keep the move direction you had
                 local dir = to.Unit
+                -- (v134) AROUND THE WORLD MULTIS: once you're on them, every multi dash goes W + A (forward-LEFT,
+                -- 45 degrees) instead of straight at them, so each W+A+E-and-click circles you around them. Your
+                -- character still FACES them for every swing. (The approach dash still goes straight at them.)
+                if settings.chaseAroundWorld and mode == "multi" and dist <= MELEE + 2 then
+                    dir = CFrame.Angles(0, math.rad(45), 0):VectorToWorldSpace(dir)
+                end
                 moveDir = dir
             end
             return dist
@@ -5337,7 +5344,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v133"
+hint.Text = "Ctrl+H = hide  |  v134"
 hint.Parent = frame
 
 -- Corner resize grip (drag bottom-right corner to resize)
@@ -5911,6 +5918,8 @@ makeSwitch(430, "Chase: unblock to start", settings.chaseUnblock, function(on) s
 -- (v105) extra wait after your parry animation finishes, before the chase's first hit
 makeNumberBox(434, "Chase delay (ms)", "chaseDelay", 0, 1000)
 -- (v125) chase after YOUR kick: hold block (ON) or let go of block (OFF) to make it go
+-- (v134) around-the-world multis: W + A + E then click (circles them) instead of straight W + E
+makeSwitch(436.2, "Chase: around the world", settings.chaseAroundWorld, function(on) settings.chaseAroundWorld = on end, "chaseAroundWorld")
 -- (v131) only chase after a PARRY stun, never after your kick
 makeSwitch(436.5, "Chase: parry only (no kick)", settings.chaseParryOnly, function(on) settings.chaseParryOnly = on end, "chaseParryOnly")
 makeSwitch(437, "Kick chase: hold block", settings.kickChaseHold, function(on) settings.kickChaseHold = on end, "kickChaseHold")
@@ -6058,6 +6067,9 @@ do
                 "(v126) After your parry the chase waits a short cooldown ({{0.25}}s, like a real player's little delay after a parry), then ends the parry and starts. Waiting for the WHOLE parry animation used up their stun and sometimes gave zero hits. Chase: instant ON skips even that.",
                 "Chase delay: extra wait after the parry animation before the first hit. Range {{0}} to {{1000}}, default {{0}}. Higher = looks more natural, but less of their stun is left to hit them in.",
                 "Only after a parry; a chase after your own kick starts as before. While your parry plays the camera already turns onto them, so the chase goes the instant the parry ends.",
+            } },
+            { "Chase: around the world", {
+                "ON (default): every chase multi is W + A + E then click - the dash goes forward-LEFT, so you circle around them as you multi (\"around the world\"). Your character still faces them for each swing. OFF: straight W + E multis at them.",
             } },
             { "Chase: parry only (no kick)", {
                 "OFF (default): the chase starts after your parry OR your kick stuns someone. ON: only after a PARRY stun - a stun from your kick never starts a chase.",
