@@ -76,6 +76,8 @@ local settings = {
     tradeAccuracy = 100,   -- %: 100 = perfect (every hit, instant, always a multi); lower = NATURAL (human-like)
     aimAssist = true,      -- Perfect trade: face them + lead your aim to where they're moving (toggle key below)
     aimAssistKey = "None", -- key that toggles Aim assist (set it in the panel)
+    caneESP = false,       -- (v132) highlight every candy cane on the map, through walls
+    sabaccAssist = false,  -- (v132) Sabacc: tells you the best move while you play at a Dormitory table
     teamCheck = false,     -- (v125) ONE team check for every feature: ON = never act on your own team
     parryChaseKey = "None", -- key that toggles Parry chase (set it in the panel)
     chaseStopKey = "MB2",  -- (v100) key that STOPS a running chase (default right-click)
@@ -2803,9 +2805,13 @@ local function startChase(plr, viaParry, viaKick) -- returns true if a chase sta
             if not lastTPos or not hrp then return end
             pcall(function()
                 local pos = hrp.Position
+                -- (v133) ACCURACY: face where they'll BE when the swing lands (their speed x your ping + the swing's
+                -- own wind-up), not where they were - a moving target used to slip just past the blade
+                local lead = (tVel or Vector3.zero) * (math.min(pingEma, 0.3) + 0.08)
+                local aimAt = lastTPos + Vector3.new(lead.X, 0, lead.Z)
                 -- (v113) on your head: don't spin round to a direction that flips every frame
-                if Vector3.new(lastTPos.X - pos.X, 0, lastTPos.Z - pos.Z).Magnitude < AP.CLOSE_HOLD then return end
-                hrp.CFrame = CFrame.lookAt(pos, Vector3.new(lastTPos.X, pos.Y, lastTPos.Z))
+                if Vector3.new(aimAt.X - pos.X, 0, aimAt.Z - pos.Z).Magnitude < AP.CLOSE_HOLD then return end
+                hrp.CFrame = CFrame.lookAt(pos, Vector3.new(aimAt.X, pos.Y, aimAt.Z))
                 AP.followFacing(0.4)
             end)
         end
@@ -2928,6 +2934,8 @@ local function startChase(plr, viaParry, viaKick) -- returns true if a chase sta
             MELEE, ARRIVED = 5, ((evadedAway and not blatant) and 4.5 or 3.5)
             -- (v116) high ping: swing on arrival a touch earlier (up to +1 stud), you see them a ping late
             if not blatant then ARRIVED = ARRIVED + math.min(pingEma * 10, 1) end
+            -- (v133) ACCURACY: never swing on arrival from further than 4 studs (it could be 5.5 before = whiffs)
+            ARRIVED = math.min(ARRIVED, 4)
 
             local dist = updateAim()
             if not dist then break end
@@ -2960,7 +2968,10 @@ local function startChase(plr, viaParry, viaKick) -- returns true if a chase sta
                     end
                 end
                 if mode == "multi" then
-                    if not cancelled and dashFrames >= 2 and ready and canSwing then cancelIntoSwing() end
+                    -- (v133) ACCURACY: the multi's dash only turns into the swing once you're IN REACH. It used to
+                    -- cancel on the 2nd frame no matter what - if they had drifted out of range, the swing whiffed.
+                    -- Out of reach: keep dashing at them (it closes the gap) and swing the moment you're close.
+                    if not cancelled and dashFrames >= 2 and ready and canSwing and dist <= MELEE then cancelIntoSwing() end
                 elseif dist <= ARRIVED and not cancelled and dashFrames >= 2 and ready and canSwing then
                     -- this full dash has REACHED them: its last moment becomes the first swing
                     mode = "multi"
@@ -2977,7 +2988,7 @@ local function startChase(plr, viaParry, viaKick) -- returns true if a chase sta
                 end
                 if ms == "jumping" or ms == "free_falling" then
                     -- airborne after the jump snipe: steer (already done) and swing the moment you're on them
-                    if dist <= MELEE + 2 and cs == "ignited" and canSwing and os.clock() >= nextMultiAt then
+                    if dist <= MELEE + 0.5 and cs == "ignited" and canSwing and os.clock() >= nextMultiAt then -- (v133) was MELEE+2: whiffed
                         mode = "multi"
                         faceTarget()
                         sendAttack()
@@ -3010,7 +3021,7 @@ local function startChase(plr, viaParry, viaKick) -- returns true if a chase sta
                             faceTarget()
                             sendDashInput()                     -- E (W and A are held)
                             nextMultiAt = os.clock() + chaseGap(0.18, remEff)
-                        elseif cs == "ignited" then
+                        elseif cs == "ignited" and dist <= MELEE - 0.5 then -- (v133) a plain swing doesn't lunge: only from 4.5 studs
                             -- dash still cooling down (or no force): keep hitting with plain swings
                             faceTarget()
                             sendAttack()
@@ -3638,14 +3649,10 @@ do
             local function faceThem()
                 -- (v92) ALWAYS face them (aim assist): the multi never goes out while you look elsewhere
                 local th, mh = aim()
+                -- (v132) AIM ASSIST OFF = the trade never turns your character or your camera at all. It used to
+                -- still turn you (and lock the camera on them) whenever they were off to the side / behind.
+                if not (assist and settings.aimAssist) then return end
                 if th and mh then
-                    if not assist then
-                        -- aim assist OFF: only turn you if they're off to the side / behind (so the multi
-                        -- still never goes out backwards); otherwise your own aim is left alone
-                        local to = flatV(th.Position - mh.Position)
-                        local lf = flatV(mh.CFrame.LookVector)
-                        if to.Magnitude > 0.1 and lf.Magnitude > 0.1 and lf.Unit:Dot(to.Unit) > 0.5 then return end
-                    end
                     local p = aimPoint(th)
                     -- (v113) on your head: don't turn (the direction flips every frame); the lock-on holds the last one
                     if flatV(p - mh.Position).Magnitude >= AP.CLOSE_HOLD then
@@ -3676,12 +3683,15 @@ do
                         if steer and hum and moveDir then hum:Move(moveDir, false) end
                         if UserInputService:IsKeyDown(KC.S) then lastSSeen = os.clock() end
                         if steer then AP.noBackKey() end -- S only let go during the dash + swing (never a backwards multi)
-                        if assist then AP.lockOn(plr, 0.3) end -- camera locked on them for the trade (v91)
+                        -- (v132) read live: switching Aim assist off mid-trade lets go of the camera at once
+                        if assist and settings.aimAssist then AP.lockOn(plr, 0.3) end -- camera locked on them for the trade (v91)
                     end)
                 end)
-                if assist then AP.lockOn(plr, 0.4) end
-                faceThem()
-                AP.waitFacing(plr, 0.3) -- face them FIRST, then dash / multi ((v108) camera turns smoothly)
+                if assist and settings.aimAssist then
+                    AP.lockOn(plr, 0.4)
+                    faceThem()
+                    AP.waitFacing(plr, 0.3) -- face them FIRST, then dash / multi ((v108) camera turns smoothly)
+                end
                 steer = true
                 if haveKeys and not plain then pcall(keypress, KEY_W); pcall(keypress, KEY_A) end
                 -- 1) let go of block
@@ -4249,6 +4259,343 @@ track(task.spawn(function()
         end
     end
 end))
+
+------------------------------------------------------------------------
+-- (v132) CANDY CANE ESP. The game drops a "candy_cane" model (a "Cane" mesh, asset 11733656470) at random
+-- spots in the map. Every one that's in the world - already there when you run the script, or spawned
+-- later - gets a thick, always-on-top highlight plus a big label with its distance, through walls.
+------------------------------------------------------------------------
+do
+    local CANE_MESH = "11733656470"
+    local canes = {} -- [model or part] = { hl = Highlight, gui = BillboardGui }
+    AP.canes = canes
+    local function caneRoot(inst)
+        if inst:IsA("Model") and inst.Name == "candy_cane" then return inst end
+        if inst:IsA("MeshPart") and inst.Name == "Cane" then
+            local okM, mid = pcall(function() return tostring(inst.MeshId) end)
+            if okM and mid:find(CANE_MESH, 1, true) then
+                local p = inst.Parent
+                if p and p:IsA("Model") and p ~= workspace then return p end
+                return inst
+            end
+        end
+        return nil
+    end
+    local function removeCane(root)
+        local c = canes[root]
+        canes[root] = nil
+        if c then
+            pcall(function() c.hl:Destroy() end)
+            pcall(function() c.gui:Destroy() end)
+        end
+    end
+    local function addCane(root)
+        if canes[root] or not settings.caneESP then return end
+        if not root:IsDescendantOf(workspace) then return end
+        local adorn = root:IsA("Model") and (root:FindFirstChild("Cane") or root.PrimaryPart or root:FindFirstChildWhichIsA("BasePart")) or root
+        if not adorn then return end
+        local hl = Instance.new("Highlight")
+        hl.Name = "CompClient_CaneESP"
+        hl.Adornee = root
+        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        hl.FillColor = Color3.fromRGB(255, 60, 70)
+        hl.FillTransparency = 0.25
+        hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+        hl.OutlineTransparency = 0
+        hl.Parent = root
+        -- the Highlight outline can't be made thicker, so a big label + marker makes it easy to spot from far
+        local g = Instance.new("BillboardGui")
+        g.Name = "CompClient_CaneTag"
+        g.Adornee = adorn
+        g.AlwaysOnTop = true
+        g.Size = UDim2.fromOffset(170, 54)
+        g.StudsOffset = Vector3.new(0, 3.5, 0)
+        g.MaxDistance = 1e6
+        local dot = Instance.new("Frame")
+        dot.Size = UDim2.fromOffset(18, 18)
+        dot.Position = UDim2.new(0.5, -9, 1, -18)
+        dot.BackgroundColor3 = Color3.fromRGB(255, 60, 70)
+        dot.BorderSizePixel = 0
+        dot.Parent = g
+        Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+        local st = Instance.new("UIStroke", dot)
+        st.Thickness = 3
+        st.Color = Color3.new(1, 1, 1)
+        local l = Instance.new("TextLabel")
+        l.Name = "T"
+        l.Size = UDim2.new(1, 0, 1, -22)
+        l.BackgroundTransparency = 1
+        l.Font = Enum.Font.GothamBlack
+        l.TextSize = 18
+        l.TextColor3 = Color3.fromRGB(255, 90, 100)
+        l.TextStrokeTransparency = 0
+        l.Text = "CANDY CANE"
+        l.Parent = g
+        g.Parent = root
+        canes[root] = { hl = hl, gui = g, label = l, part = adorn }
+        track(root.AncestryChanged:Connect(function()
+            if not root:IsDescendantOf(workspace) then removeCane(root) end
+        end))
+    end
+    local function scanAll()
+        for _, d in ipairs(workspace:GetDescendants()) do
+            local r = caneRoot(d)
+            if r then addCane(r) end
+        end
+    end
+    AP.caneScan = scanAll
+    AP.caneClear = function()
+        for r in pairs(canes) do removeCane(r) end
+    end
+    track(workspace.DescendantAdded:Connect(function(d)
+        if not settings.caneESP then return end
+        if not (d:IsA("Model") or d:IsA("MeshPart")) then return end
+        task.defer(function()
+            local r = caneRoot(d)
+            if r then addCane(r) end
+        end)
+    end))
+    -- distance on the label, 4 times a second
+    local acc = 0
+    track(RunService.Heartbeat:Connect(function(dt)
+        acc += dt
+        if acc < 0.25 then return end
+        acc = 0
+        if not settings.caneESP then return end
+        local me = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        for r, c in pairs(canes) do
+            if c.part and c.part.Parent and me then
+                c.label.Text = ("CANDY CANE  %dm"):format(math.floor((c.part.Position - me.Position).Magnitude + 0.5))
+            end
+        end
+    end))
+    if settings.caneESP then task.spawn(scanAll) end
+end
+
+------------------------------------------------------------------------
+-- (v132) SABACC ASSIST (Kessel Sabacc at the Dormitory tables). Reads the game's own Sabacc state (the same
+-- data its card UI shows: your Sand + Blood cards, the card you just drew, the discard piles, the dice) and
+-- tells you the best move in a small panel at the top of the screen.
+--   RULES (from the game's own HandEvaluator): best hand = Pure Sabacc (two Sylops) > Sylop Sabacc (Sylop +
+--   any) > Pair Sabacc (same value, LOWER pair is better: 1/1 beats 6/6) > everything else, where a SMALLER
+--   difference between your two cards wins, then the smaller total. Impostor = you pick one of two dice.
+------------------------------------------------------------------------
+do
+    local SB = { store = nil }
+    AP.SB = SB
+    -- connect to the game's client state (Knit "ClientState" Rodux store) once the game is ready
+    task.spawn(function()
+        local okK, Knit = pcall(function() return require(game:GetService("ReplicatedStorage").Packages.Knit) end)
+        if not okK or type(Knit) ~= "table" then return end
+        pcall(function() Knit.OnStart():await() end)
+        pcall(function()
+            Knit.GetController("ClientState"):GetStore():andThen(function(store) SB.store = store end)
+        end)
+    end)
+
+    -- hand scoring: LOWER = better. 100s = Pure, 200s = Sylop Sabacc, 300s = Pair, 400+ = no Sabacc
+    local function base(a, b)
+        if a == "S" and b == "S" then return 100 end
+        if a == "S" then return 200 + b * 0.5 end
+        if b == "S" then return 200 + a * 0.5 end
+        if a == b then return 300 + (a + b) * 0.5 end
+        return 400 + math.abs(a - b) * 10 + (a + b) * 0.5
+    end
+    local function v(c) return c.isSylop and "S" or c.value end
+    -- expected score of a hand (Impostors = the better of two dice, averaged over every roll)
+    local function handScore(sc, bc)
+        if not sc or not bc then return nil end
+        local A, B = sc.isImpostor, bc.isImpostor
+        if not A and not B then return base(v(sc), v(bc)) end
+        local tot = 0
+        if A and not B then
+            for d1 = 1, 6 do for d2 = 1, 6 do tot += math.min(base(d1, v(bc)), base(d2, v(bc))) end end
+            return tot / 36
+        elseif B and not A then
+            for d1 = 1, 6 do for d2 = 1, 6 do tot += math.min(base(v(sc), d1), base(v(sc), d2)) end end
+            return tot / 36
+        end
+        for a1 = 1, 6 do for a2 = 1, 6 do for b1 = 1, 6 do for b2 = 1, 6 do
+            tot += math.min(base(a1, b1), base(a1, b2), base(a2, b1), base(a2, b2))
+        end end end end
+        return tot / 1296
+    end
+    local function label(s)
+        if not s then return "-" end
+        if s < 200 then return "PURE SABACC" elseif s < 300 then return "SYLOP SABACC"
+        elseif s < 400 then return "PAIR SABACC" end
+        return ("diff %d"):format(math.floor((s - 400) / 10 + 0.001))
+    end
+    local function cardText(c)
+        if not c then return "-" end
+        if c.isImpostor then return "Impostor" elseif c.isSylop then return "Sylop" end
+        return tostring(c.value)
+    end
+    -- every card of one family that hasn't been seen yet (deck = 6 values x3, 1 Sylop, 3 Impostors)
+    local function unseen(family, seenCards)
+        local pool = {}
+        for val = 1, 6 do for _ = 1, 3 do pool[#pool + 1] = { value = val, family = family } end end
+        pool[#pool + 1] = { value = 0, isSylop = true, family = family }
+        for _ = 1, 3 do pool[#pool + 1] = { value = -1, isImpostor = true, family = family } end
+        for _, c in ipairs(seenCards) do
+            if c and c.family == family then
+                for i, p in ipairs(pool) do
+                    if (p.isSylop and c.isSylop) or (p.isImpostor and c.isImpostor)
+                        or (not p.isSylop and not p.isImpostor and not c.isSylop and not c.isImpostor and p.value == c.value) then
+                        table.remove(pool, i)
+                        break
+                    end
+                end
+            end
+        end
+        return pool
+    end
+    local function known(c) return type(c) == "table" and (c.value ~= nil or c.isSylop or c.isImpostor) end
+
+    -- the panel
+    local hui = (gethui and gethui()) or game:GetService("CoreGui")
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "CompClient_Sabacc"
+    sg.ResetOnSpawn = false
+    sg.DisplayOrder = 50
+    if not pcall(function() sg.Parent = hui end) then sg.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+    SB.gui = sg
+    local box = Instance.new("Frame")
+    box.Size = UDim2.fromOffset(330, 120)
+    box.Position = UDim2.new(0.5, -165, 0, 70)
+    box.BackgroundColor3 = Color3.fromRGB(13, 14, 19)
+    box.BackgroundTransparency = 0.1
+    box.BorderSizePixel = 0
+    box.Visible = false
+    box.Parent = sg
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 8)
+    local stroke = Instance.new("UIStroke", box)
+    stroke.Thickness = 2
+    stroke.Color = Color3.fromRGB(195, 155, 75)
+    local txt = Instance.new("TextLabel")
+    txt.Size = UDim2.new(1, -16, 1, -12)
+    txt.Position = UDim2.fromOffset(8, 6)
+    txt.BackgroundTransparency = 1
+    txt.Font = Enum.Font.Gotham
+    txt.TextSize = 13
+    txt.RichText = true
+    txt.TextWrapped = true
+    txt.TextXAlignment = Enum.TextXAlignment.Left
+    txt.TextYAlignment = Enum.TextYAlignment.Top
+    txt.TextColor3 = Color3.fromRGB(240, 242, 248)
+    txt.Parent = box
+    SB.box = box
+
+    local GOOD, BAD, GOLD = "#5aff78", "#ff6464", "#e6c84f"
+    local function advice(sab)
+        local gs = sab.gameState
+        if not gs or not gs.players then return nil end
+        local me
+        for _, p in ipairs(gs.players) do if p.userId == LocalPlayer.UserId then me = p end end
+        if not me then return nil end
+        local sc, bc = sab.sandCard, sab.bloodCard
+        local lines = {}
+        local cur = handScore(sc, bc)
+        lines[#lines + 1] = ('<b>SABACC ASSIST</b>   Sand <font color="%s">%s</font>  Blood <font color="#ff5a5a">%s</font>  =  <b>%s</b>')
+            :format(GOLD, cardText(sc), cardText(bc), label(cur))
+        local state = gs.state
+        -- IMPOSTOR: pick the dice that make the best hand
+        if state == "ImpostorChoice" and sab.impostorDice and sc and bc then
+            local sd, bd = sab.impostorDice.sandDice, sab.impostorDice.bloodDice
+            local sOpts = sd and { sd.die1, sd.die2 } or { v(sc) }
+            local bOpts = bd and { bd.die1, bd.die2 } or { v(bc) }
+            local best, bs, bb = math.huge, nil, nil
+            for _, a in ipairs(sOpts) do for _, b in ipairs(bOpts) do
+                local s = base(a, b)
+                if s < best then best, bs, bb = s, a, b end
+            end end
+            local pick = {}
+            if sd then pick[#pick + 1] = ("Sand die <b>%s</b>"):format(tostring(bs)) end
+            if bd then pick[#pick + 1] = ("Blood die <b>%s</b>"):format(tostring(bb)) end
+            lines[#lines + 1] = ('<font color="%s"><b>PICK: %s</b></font>  -> %s'):format(GOOD, table.concat(pick, ", "), label(best))
+            return table.concat(lines, "\n")
+        end
+        if state ~= "Playing" then
+            lines[#lines + 1] = ('<font color="#aaaaaa">%s</font>'):format(tostring(state))
+            return table.concat(lines, "\n")
+        end
+        -- JUST DREW A CARD: keep it or discard it?
+        if sab.pendingCard and sc and bc then
+            local p = sab.pendingCard
+            local isSand = sab.pendingIsSand
+            local keep = isSand and handScore(p, bc) or handScore(sc, p)
+            if keep < cur then
+                lines[#lines + 1] = ('<font color="%s"><b>KEEP the %s</b></font>  -> %s'):format(GOOD, cardText(p), label(keep))
+            else
+                lines[#lines + 1] = ('<font color="%s"><b>DISCARD the %s</b></font>  (keep your %s)'):format(BAD, cardText(p), cardText(isSand and sc or bc))
+            end
+            return table.concat(lines, "\n")
+        end
+        local turn = gs.players[gs.currentTurnIndex]
+        if not turn or turn.userId ~= LocalPlayer.UserId then
+            lines[#lines + 1] = '<font color="#aaaaaa">waiting for your turn...</font>'
+            return table.concat(lines, "\n")
+        end
+        if not (sc and bc) then return table.concat(lines, "\n") end
+        -- YOUR TURN: stand, or which pile to draw from?
+        local seen = { sc, bc }
+        for _, c in ipairs(gs.sandDiscard or {}) do seen[#seen + 1] = c end
+        for _, c in ipairs(gs.bloodDiscard or {}) do seen[#seen + 1] = c end
+        local opts = {}
+        local function addOpt(name, cards, isSand)
+            if #cards == 0 then return end
+            local tot = 0
+            for _, c in ipairs(cards) do
+                local s = isSand and handScore(c, bc) or handScore(sc, c)
+                tot += math.min(cur, s)
+            end
+            opts[#opts + 1] = { name = name, score = tot / #cards, exact = #cards == 1 }
+        end
+        local sdt = gs.sandDiscard and gs.sandDiscard[#gs.sandDiscard]
+        local bdt = gs.bloodDiscard and gs.bloodDiscard[#gs.bloodDiscard]
+        if known(sdt) then addOpt(("Sand discard (%s)"):format(cardText(sdt)), { sdt }, true) end
+        if known(bdt) then addOpt(("Blood discard (%s)"):format(cardText(bdt)), { bdt }, false) end
+        local sTop = gs.sandDeck and gs.sandDeck[1]
+        local bTop = gs.bloodDeck and gs.bloodDeck[1]
+        if known(sTop) then addOpt(("Sand deck (next is %s!)"):format(cardText(sTop)), { sTop }, true)
+        else addOpt("Sand deck", unseen("Sand", seen), true) end
+        if known(bTop) then addOpt(("Blood deck (next is %s!)"):format(cardText(bTop)), { bTop }, false)
+        else addOpt("Blood deck", unseen("Blood", seen), false) end
+        table.sort(opts, function(a, b) return a.score < b.score end)
+        local best = opts[1]
+        if cur < 400 or not best or cur - best.score < 3 then
+            lines[#lines + 1] = ('<font color="%s"><b>STAND</b></font>  - your hand is as good as it gets this turn'):format(GOOD)
+        else
+            lines[#lines + 1] = ('<font color="%s"><b>DRAW: %s</b></font>  (costs 1 chip)'):format(GOOD, best.name)
+        end
+        for i = 2, math.min(#opts, 3) do
+            lines[#lines + 1] = ('<font color="#aaaaaa">  then: %s</font>'):format(opts[i].name)
+        end
+        return table.concat(lines, "\n")
+    end
+
+    local acc = 0
+    track(RunService.Heartbeat:Connect(function(dt)
+        acc += dt
+        if acc < 0.2 then return end
+        acc = 0
+        local show = false
+        if settings.sabaccAssist and SB.store then
+            local okS, st = pcall(function() return SB.store:getState() end)
+            local sab = okS and type(st) == "table" and st.sabacc
+            if sab then
+                local okA, text = pcall(advice, sab)
+                if okA and text then
+                    txt.Text = text
+                    local lines = select(2, text:gsub("\n", "\n")) + 1
+                    box.Size = UDim2.fromOffset(330, 14 + lines * 18)
+                    show = true
+                end
+            end
+        end
+        box.Visible = show
+    end))
+end
 
 ------------------------------------------------------------------------
 -- UI
@@ -4990,7 +5337,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v131"
+hint.Text = "Ctrl+H = hide  |  v133"
 hint.Parent = frame
 
 -- Corner resize grip (drag bottom-right corner to resize)
@@ -5515,6 +5862,17 @@ makeSwitch(1510, "ESP (through walls)", settings.esp, function(on) settings.esp 
 makeSwitch(1520, "ESP outline", settings.espOutline, function(on) settings.espOutline = on end, "espOutline")
 makeSwitch(1530, "ESP bars + info", settings.espInfo, function(on) settings.espInfo = on end, "espInfo")
 makeWhitelist(1550, "ESP whitelist", "esp")
+-- (v132) candy canes on the map, through walls
+makeSwitch(1545, "Candy cane ESP", settings.caneESP, function(on)
+    settings.caneESP = on
+    if on then
+        if AP.caneScan then task.spawn(AP.caneScan) end
+    elseif AP.caneClear then
+        AP.caneClear()
+    end
+end, "caneESP")
+-- (v132) Sabacc helper panel while you play at a Dormitory table
+makeSwitch(1570, "Sabacc assist", settings.sabaccAssist, function(on) settings.sabaccAssist = on end, "sabaccAssist")
 -- (v108) how fast the camera turns when the script takes it over (4 = slow and smooth, 60 = instant snap)
 makeNumberBox(1560, "Camera turn speed (4-60)", "camTurnSpeed", 4, 60)
 -- Auto Parry timing: parry too EARLY (it expires before the hit) -> raise this;
@@ -5761,6 +6119,16 @@ do
             { "ESP whitelist", {
                 "With Team check ON (top of COMBAT) ESP shows enemies only.",
                 "Whitelist: ticked players are hidden from ESP.",
+            } },
+            { "Candy cane ESP", {
+                "Every candy cane on the map gets a bright red highlight plus a big \"CANDY CANE 120m\" label that shows through walls from any distance - ones already lying around when you turn it on, and new ones the moment they spawn. They disappear from the ESP once someone picks them up.",
+                "Canes drop about every 20 minutes in public servers with 10+ players (after the last ones were found); busier servers drop more.",
+            } },
+            { "Sabacc assist", {
+                "Sit at a Sabacc table in the Dormitory and a panel at the top of your screen tells you the best move: which pile to draw from (or STAND), whether to KEEP or DISCARD the card you just drew, and which dice to pick for an Impostor.",
+                "How you win: both your cards the same value = Sabacc. Best: two Sylops (Pure), then Sylop + any card, then pairs - a LOWER pair beats a higher one (1/1 beats 6/6). Without Sabacc, the smallest difference between your two cards wins, then the smaller total.",
+                "Sylop = copies your other card. Impostor = at the reveal you roll two dice and pick one as its value. Drawing costs 1 chip; the assist only says draw when it's worth it.",
+                "It counts the cards it has seen (your cards and both discard piles) to judge the face-down decks. If the game ever sends the next deck card, the panel tells you exactly what it is.",
             } },
             { "Camera turn speed (4-60)", {
                 "When Parry chase, Perfect trade, Auto Parry (from behind) or Stun evade turn you, the camera now turns SMOOTHLY instead of snapping. Your character still turns instantly, so moves always go out facing the right way.",
@@ -6525,6 +6893,11 @@ local function cleanup()
     settings.jumpChase = false
     settings.antiKick = false
     settings.esp = false
+    -- (v132) candy cane ESP + Sabacc panel cleaned up on re-run
+    settings.caneESP = false
+    if AP.caneClear then pcall(AP.caneClear) end
+    settings.sabaccAssist = false
+    if AP.SB and AP.SB.gui then pcall(function() AP.SB.gui:Destroy() end) end
     if espClear then espClear() end
     -- never leave the camera taken over when the script is stopped / re-run
     pcall(function()
