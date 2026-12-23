@@ -72,6 +72,9 @@ local settings = {
     parryChase = false,    -- after your parry / kick stuns someone: circle them and multi until their stun ends
     perfectTrade = false,  -- a swing lands on your block and you can hit back for sure -> answer with ONE multi (a trade)
     perfectTradeKey = "None", -- key that toggles Perfect trade (set it in the panel)
+    antiKick = false,      -- someone kicks you: let go of block and multi them ("Anti-kick" section)
+    antiKickKey = "RightControl", -- key that toggles Anti-kick (change it in the panel)
+    antiKickMultis = 3,    -- how many multis Anti-kick does per kick, then it stops (1-10)
     tradeAccuracy = 100,   -- %: how many of the sure trades it takes (100 = all, instantly; lower = human-like)
     aimAssist = true,      -- Perfect trade: face them + lead your aim to where they're moving (toggle key below)
     aimAssistKey = "None", -- key that toggles Aim assist (set it in the panel)
@@ -85,7 +88,7 @@ local settings = {
     parryStrict = 60,      -- Auto Parry strictness 0-100 (higher = fewer, surer parries)
     -- [UserId] = true: that player is skipped by that feature (chase / parryOnly: the ONLY ones chased / parried)
     -- ("parry" is the old skip list - no longer used, kept so old configs still load)
-    whitelist = { esp = {}, hbe = {}, parry = {}, chase = {}, parryOnly = {}, universal = {} },
+    whitelist = { esp = {}, hbe = {}, parry = {}, chase = {}, parryOnly = {}, antiKickOnly = {}, universal = {} },
     hbe = false,           -- Hitbox Expander: separate anchored box (never touches HumanoidRootPart)
     hbeKey = "None",       -- key that toggles Hitbox Expander (set it in the panel)
     hbeSize = 12,          -- studs
@@ -620,7 +623,7 @@ end))
 
 track(RunService.Heartbeat:Connect(function(dt)
     local pinBlock = settings.block and blockMode == "hook"
-    if not (settings.parry or settings.kick or pinBlock or settings.autoParry or settings.autoEvade or settings.parryChase or settings.perfectTrade) then return end
+    if not (settings.parry or settings.kick or pinBlock or settings.autoParry or settings.autoEvade or settings.antiKick or settings.parryChase or settings.perfectTrade) then return end
     if not saberStillValid(saberComp) then
         saberComp = nil
         -- the component is rebuilt when you equip/respawn; scanned for in the background (see gcScan)
@@ -866,7 +869,6 @@ local AP = {
     ZIG_ANGLE = 65,        -- stun evade: how far (degrees) the first (fake) leg swings off 'straight away'; later legs use 70% / 40% / 25% of it
     ZIG_FAKE = 0.13,       -- stun evade: length (s) of the short fake leg at the start
     EVADE_FACING = 0.5,    -- stun evade: attacker counts as "looking straight at you" above this (1 = dead on)
-    EVADE_WINDOW = 0.4,    -- s: the game only accepts a dash this long into a stun (STUN_DASH_WINDOW)
     DASH_GUARD_SPEED = 25, -- studs/s toward you that counts as "dashing at you"
     DASH_GUARD_RANGE = 70, -- studs
     DASH_GUARD_LEAD = 0.1, -- s extra lead (on top of ping) for the dash-guard parry
@@ -880,6 +882,9 @@ local AP = {
     KICK_RANGE = 9,     -- studs: kick hit box reaches ~4.5 studs, plus slack (after ping/dash compensation)
     KICK_CONE = 0.45,    -- cos(~63 deg): kicker must face you (beyond NEAR_RANGE)
     KICK_WINDUP = 0.4,   -- s from kick start until the hit box turns on (game constant)
+    COUNTER_FAR = 50,    -- Anti-kick: a DASHING kicker counts from this far (a dash-kick starts up to ~one dash + one kick away)
+    KICK_CLOSE = 9,      -- Anti-kick: a plain kick (no dash) is only countered from this close (studs)
+    DASH_RUSH = 30,      -- Anti-kick: studs/s toward you that counts as DASHING at you (walking is 16)
     NEAR_RANGE = 7,      -- studs: inside this, facing is ignored (sweeping swings from the side)
     oppParryT = {},      -- [player] = when we saw them start a parry
     CLOSE_COMMIT = 0.015, -- s: shorter feint filter when the attacker is within CLOSE_RANGE
@@ -905,7 +910,37 @@ local AP = {
     guard = {}, feint = {}, feintT = {}, dashT = {},  -- per-player state (filled in by updateSwings)
     learnedParry = {},   -- custom-form PARRY animation ids learned in play (never treated as swings again)
     armed = {},          -- [player] = time: Dash guard saw them dash in - answer their follow-up swing instantly
+    rushT = {},          -- [player] = last time they were dashing toward me (forwards OR backwards)
 }
+
+-- Is somebody ELSE a clearly better target for this player's kick/dash than me? (closer to them and
+-- right in front of them). Anti-kick uses it so a kick or dash aimed at a third person - two people
+-- fighting near you - never makes you let go of block. Inside 5 studs it always says "no": that close,
+-- the kick's box reaches you anyway.
+function AP.betterTargetThanMe(kHrp, myHrp)
+    local toMe = Vector3.new(myHrp.Position.X - kHrp.Position.X, 0, myHrp.Position.Z - kHrp.Position.Z)
+    local dMe = toMe.Magnitude
+    if dMe <= 5 then return false end
+    local lf = Vector3.new(kHrp.CFrame.LookVector.X, 0, kHrp.CFrame.LookVector.Z)
+    -- (v73) a kicker dashing BACKWARDS (reverse kick) heads where they move, not where they look
+    local okV, vel = pcall(function() return kHrp.AssemblyLinearVelocity end)
+    if okV and vel then
+        local fv = Vector3.new(vel.X, 0, vel.Z)
+        if fv.Magnitude >= 15 then lf = fv end
+    end
+    if lf.Magnitude < 0.01 then return false end
+    lf = lf.Unit
+    for _, p in ipairs(Players:GetPlayers()) do
+        local c = p ~= LocalPlayer and p.Character
+        local h = c and c:FindFirstChild("HumanoidRootPart")
+        if h and c ~= kHrp.Parent then
+            local v = Vector3.new(h.Position.X - kHrp.Position.X, 0, h.Position.Z - kHrp.Position.Z)
+            local d = v.Magnitude
+            if d > 0.01 and d < dMe - 2 and lf:Dot(v / d) >= 0.8 then return true end
+        end
+    end
+    return false
+end
 
 -- every swing animation id used by the game's forms (Shared.Modules.SaberModule.Animations)
 local ATTACK_IDS = {}
@@ -1084,6 +1119,43 @@ end
 local plrVel, plrVelFast, plrLastPos, plrPeak = {}, {}, {}, {} -- every player's body velocity, tracked all the time
 
 
+-- WHO IS THIS KICK FOR? (v82) Of everyone near the kicker (you included), the most likely target is
+-- whoever is closest AND most in line with where the kicker is heading (their movement if they're
+-- dashing - forwards or backwards - otherwise where they face). Anti-kick only reacts if that's YOU,
+-- so a kick in someone else's duel never pulls you in while you watch.
+function AP.kickTargetIsMe(plr, kHrp, myHrp)
+    local dir
+    local v = plrVelFast[plr] or Vector3.zero
+    local fv = Vector3.new(v.X, 0, v.Z)
+    if fv.Magnitude >= 15 then dir = fv.Unit else
+        local lf = Vector3.new(kHrp.CFrame.LookVector.X, 0, kHrp.CFrame.LookVector.Z)
+        if lf.Magnitude < 0.01 then return true end
+        dir = lf.Unit
+    end
+    local function score(pos)
+        local to = Vector3.new(pos.X - kHrp.Position.X, 0, pos.Z - kHrp.Position.Z)
+        local d = to.Magnitude
+        if d < 0.01 then return 0 end
+        local dot = dir:Dot(to / d)
+        if dot < 0.3 and d > 6 then return nil end      -- behind / beside them and not right next to them
+        return d * (2 - dot)                             -- closer and more in line = lower = likelier
+    end
+    local mine = score(myHrp.Position)
+    if not mine then return false end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and p ~= plr then
+            local c = p.Character
+            local h = c and c:FindFirstChild("HumanoidRootPart")
+            local hum = c and c:FindFirstChildOfClass("Humanoid")
+            if h and hum and hum.Health > 0 then
+                local s = score(h.Position)
+                if s and s < mine then return false end
+            end
+        end
+    end
+    return true
+end
+
 -- FEINT MEMORY: every time a player's swing at you gets block-cancelled early (a feint), their score goes
 -- up by 1; it halves every 30s. Known feinters get a longer look before Auto Parry commits.
 function AP.feintScore(plr)
@@ -1180,6 +1252,17 @@ local function updateSwings(myHrp, dt)
                 -- (v98) when did THEY last start a parry? (their parry then cools down 1.5s)
                 if g.parryAnim and not g.wasParry then AP.oppParryT[plr] = os.clock() end
                 g.wasParry = g.parryAnim
+            end
+            -- RUSH TRACKER: last time they were moving toward me fast (any facing - back-dashes count)
+            if hrp0 then
+                local vr = plrVelFast[plr]
+                local toMeR = Vector3.new(myPos.X - hrp0.Position.X, 0, myPos.Z - hrp0.Position.Z)
+                -- (v96) DASH speed only (30+ studs/s toward me). It used to be 15 - and plain WALKING is 16,
+                -- so a W + kick from far away counted as a "dash-kick" and set off Anti-kick.
+                if vr and toMeR.Magnitude > 0.5 and toMeR.Magnitude <= 60
+                    and Vector3.new(vr.X, 0, vr.Z):Dot(toMeR.Unit) >= AP.DASH_RUSH then
+                    AP.rushT[plr] = os.clock()
+                end
             end
             -- DASH TIMER: when did their current force dash start? (it lasts AP.DASH_TIME)
             if dt > 0 then
@@ -1387,9 +1470,14 @@ local function triggerTime(trk)
 end
 
 -- is this player's current swing a real threat to us? returns urgency (lower = sooner), swingTrack
-local function assessThreat(plr, myHrp)
+local function assessThreat(plr, myHrp, forCounter)
     -- Auto Parry only reacts to players on the "Parry only" list (everyone if it's empty), never teammates with team check on
-    if not parryPicked(plr) then return nil end -- (Parry only list + Universal whitelist)
+    -- (Anti-kick has its OWN pick list: when anyone is ticked there, it decides alone for kicks)
+    if not uniPicked(plr) then return nil end -- (v101) Universal whitelist
+    local akl = forCounter and settings.whitelist.antiKickOnly
+    if akl and next(akl) ~= nil then
+        if not akl[plr.UserId] then return nil end
+    elseif not parryPicked(plr) then return nil end -- (Parry only list)
     if settings.teamCheck and sameTeam(plr) then return nil end
     local char = plr.Character
     if not char then return nil end
@@ -1438,6 +1526,47 @@ local function assessThreat(plr, myHrp)
     -- kicker that switches on 0.4s after the kick starts (Kicking state: KICK_WINDUP),
     -- so: kicker is close (or rushing in), facing you, and the active moment is near.
     if st.isKick then
+        -- while Anti-kick is on it answers kicks (unblock + multi); Auto Parry stays out of it
+        if settings.antiKick and not forCounter then return no("Anti-kick counters kicks") end
+        if forCounter then
+            -- The counter is CHEAP to be wrong about (letting go of block costs nothing), so it casts a wide
+            -- net instead of Auto Parry's precise "will it hit me" test: any kicker within COUNTER_RANGE
+            -- (plus the distance a dash + lag hides) who isn't facing away from you.
+            local hiddenC = math.min(plrPeak[plr] or 0, 90) * (pingEma + 0.15)
+            if AP.betterTargetThanMe(hrp, myHrp) or not AP.kickTargetIsMe(plr, hrp, myHrp) then
+                return no("kick is aimed at somebody else")
+            end
+            -- (v73) EVERY KIND OF KICK: a kicker can face you and dash forward, FACE AWAY and dash
+            -- BACKWARDS into you (S - the "reverse kick"), or just stand and kick. So "coming at you"
+            -- counts as much as "facing you": how fast they're moving toward you right now, and how fast
+            -- they were going toward you a moment ago (their dash may already be over on our screen).
+            local vNow = plrVelFast[plr] or Vector3.zero
+            local dirToMe = toMe / d
+            local closing = Vector3.new(vNow.X, 0, vNow.Z):Dot(Vector3.new(dirToMe.X, 0, dirToMe.Z))
+            local rushing = closing >= AP.DASH_RUSH -- (v96) a real dash, not walking (walk = 16 studs/s)
+            -- a rush at me in the last 0.6s (tracked for everyone in updateSwings - the kick often comes
+            -- right as their dash ends, forwards or backwards)
+            local rushedRecently = AP.rushT[plr] ~= nil and os.clock() - AP.rushT[plr] < 0.8
+            local dashedAtMe = rushing or rushedRecently
+            -- (v95) NO MORE "FAKE KICK FROM FAR": someone standing a few studs back and just pressing kick
+            -- (no dash) can't reach you - but the counter used to answer it anyway and dragged you over to
+            -- them. Now it goes by distance:
+            --   * CLOSE (kick range ~9 studs, a bit more on high ping): a standing kick CAN hit -> counter
+            --   * a bit further (up to 14) but WALKING in at you -> counter (they can step into range)
+            --   * further than that: ONLY if they DASHED at you (forwards or backwards) just now / are
+            --     dashing at you - a real dash-kick. A plain kick from there is ignored.
+            local closeR = AP.KICK_CLOSE + math.min(pingEma, 0.3) * 10
+            if d <= closeR then
+                return 0, trk
+            end
+            if d <= closeR + 3 and closing >= 8 then -- walking in: they can only cover ~3 more studs before the kick lands
+                return 0, trk
+            end
+            if dashedAtMe and d <= AP.COUNTER_FAR + hiddenC then
+                return 0, trk
+            end
+            return no(("kick from %.0f studs with no dash at you - ignored"):format(d))
+        end
         -- HIGH PING: we only SEE the kick about one ping after it really started, and the
         -- kicker's position we see is that old too. So: (1) the kick is further along than
         -- it looks, (2) a kicker who dashes in during the 0.4s windup is closer than shown.
@@ -1649,7 +1778,7 @@ end
 
 local apStep
 track(RunService.Heartbeat:Connect(function(dt)
-    if not (settings.autoParry or settings.parryChase or settings.perfectTrade) then return end
+    if not (settings.autoParry or settings.antiKick or settings.parryChase or settings.perfectTrade) then return end
     -- live ping (Parry chase and Perfect trade need it too: their timing allows for lag)
     local okP, p = pcall(function() return LocalPlayer:GetNetworkPing() end)
     if okP and type(p) == "number" then
@@ -1658,7 +1787,14 @@ track(RunService.Heartbeat:Connect(function(dt)
         local rate = (p > pingEma) and 8 or 1.5
         pingEma = pingEma + (p - pingEma) * math.min(1, dt * rate)
     end
-    if not settings.autoParry then return end
+    if not settings.autoParry then
+        if settings.antiKick then -- Anti-kick alone still needs to SEE kicks and dashes
+            local c = LocalPlayer.Character
+            local h = c and c:FindFirstChild("HumanoidRootPart")
+            if h then updateSwings(h, dt) end
+        end
+        return
+    end
     apStep(dt)
 end))
 
@@ -1774,6 +1910,7 @@ do
                 track(animator.AnimationPlayed:Connect(function(t)
                     local ok, id = pcall(function() return string.match(t.Animation.AnimationId, "%d+") end)
                     if ok and AP.KICK_IDS[id] then
+                        if settings.antiKick and AP.onKick then AP.onKick(plr) end -- (first: it lets go of block)
                         if settings.autoParry then apStep(0) end
                     end
                 end))
@@ -1800,7 +1937,7 @@ end
 --   Triggered both by the state machine's StateChanged event (instant) and a per-frame
 --   check (back-up).
 ------------------------------------------------------------------------
-local evadeBusy, wasStunned, lastCSM = false, false, nil
+local wasStunned, lastCSM = false, nil
 local KEY_W, KEY_E = 0x57, 0x45
 
 local KEY_A, KEY_D = 0x41, 0x44
@@ -2075,109 +2212,148 @@ AP.afterParry = function()
     end)
 end
 
+-- (v142) THE GROUND BUG: with W already held the dash went out the instant the stun message arrived, and the game
+-- put its stun slowdown (3.5 studs/s) on top right after, so you "dashed" on the spot. Now: get ready at once, dash
+-- one frame later (when the slowdown is in), CHECK that you're really moving, and if not try again, as often as it
+-- takes. It stops when your stun is over or the game itself says no more dashes (0.4s in, longer when you lag).
+AP.evade = nil -- the evade that is running: .over = the stun it belongs to has ended, .finish() = stop it
 local function doEvade()
-    if evadeBusy or not settings.autoEvade then return end
-    evadeBusy = true
-    task.spawn(function()
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if not hrp or not hum then evadeBusy = false return end
-        local t0 = os.clock()
-        local K = {} -- (W key bookkeeping)
+    if not settings.autoEvade then return end
+    if AP.evade then
+        if not AP.evade.over then return end -- (all three triggers fire for the same stun)
+        AP.evade.finish()                    -- a NEW stun while the last dash is still being steered
+    end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum then return end
+    local E, K = {}, {} -- (K: W key bookkeeping)
+    AP.evade = E
+    -- NO INPUT CAN MESS IT UP: from this moment every key and mouse button except right-click is swallowed
+    -- (and we steer the character ourselves). The game only asks "is W down?", which the sink doesn't affect.
+    bindSink("ForceHBE_EvadeSink")
+    -- a jump you spammed can still be queued on the humanoid and fire the moment you land, which would cut the
+    -- dash: jumping is off for the whole evade and the queued jump is cleared every frame
+    pcall(function() hum.Jump = false; hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, false) end)
+    function E.finish()
+        if E.done then return end
+        E.done = true
+        pcall(function() RunService:UnbindFromRenderStep("ForceHBE_EvadeMove") end)
+        unbindSink("ForceHBE_EvadeSink")
+        pcall(function() hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true) end)
+        AP.dropW(K)
+        AP.lockDirUntil = 0 -- camera handed back
+        if AP.evade == E then AP.evade = nil end
+    end
+    -- is this stun still on? (also keeps .over up to date)
+    local function stunned()
+        if combatStateNow() == "stunned" then E.seen = true return true end
+        if E.seen then E.over = true end
+        return false
+    end
+    local function mayDash()
+        local ok, v = pcall(function() return rawget(saberComp, "Cooldowns"):OnCooldown("stun_dash_window") end)
+        return not (ok and v)
+    end
 
-        -- NO INPUT CAN MESS IT UP: from this moment every key and mouse button except right-click is swallowed
-        -- (and we steer the character ourselves). The game only asks "is W down?", which the sink doesn't affect.
-        bindSink("ForceHBE_EvadeSink")
-        -- a jump you spammed can still be queued on the humanoid and fire the moment you land, which would cut the
-        -- dash: jumping is off for the whole evade and the queued jump is cleared every frame
-        pcall(function() hum.Jump = false; hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, false) end)
-        local function cleanup()
-            pcall(function() RunService:UnbindFromRenderStep("ForceHBE_EvadeMove") end)
-            unbindSink("ForceHBE_EvadeSink")
-            pcall(function() hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true) end)
-            AP.dropW(K)
-            AP.lockDirUntil = 0 -- camera handed back
-            evadeBusy = false
-        end
-
-        -- (v139) THE WINDOW. The game only accepts a dash in the FIRST 0.4s of a stun; after that it refuses until the
-        -- stun is over. So: ready before you land, dash in the very frame you touch the ground, and once the window
-        -- has closed STOP. (It used to keep asking until the stun ended and then dashed: the "super delayed" evade.)
-        local function windowOpen()
-            if not settings.autoEvade or not saberStillValid(saberComp) or os.clock() - t0 > AP.EVADE_WINDOW + 0.05 then return false end
-            local ok, v = pcall(function() return rawget(saberComp, "Cooldowns"):OnCooldown("stun_dash_window") end)
-            return not (ok and v)
-        end
-        local faceDir, baseOff, pathAngle, zigStart, airborne
-        local dashed = false
-        while windowOpen() do
-            local S = saberComp
+    local faceDir, baseOff, pathAngle, zigStart
+    local why = "the game refused the dash"
+    -- turn away and start steering (once per stun). false = the picked player (Universal whitelist) isn't here
+    local function aim()
+        if faceDir then return true end
+        faceDir = evadePlan(hrp)
+        if not faceDir then return false end
+        -- RANDOM ESCAPE: every evade picks its own heading off the "away" line and its own path shape
+        -- (AP.makeEvadePath), never the same shape twice in a row if it can help it
+        baseOff = AP.pickEvadeOffset()
+        faceDir = CFrame.Angles(0, math.rad(baseOff), 0):VectorToWorldSpace(faceDir)
+        pathAngle, zigStart = AP.makeEvadePath(settings.zigAngle or AP.ZIG_ANGLE), os.clock()
+        -- turn away at once: you run FORWARD (W), never backwards; the camera swings round after you
+        pcall(function() hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + faceDir) end)
+        AP.lockDirVec, AP.lockDirUntil = faceDir, os.clock() + 0.5
+        RunService:BindToRenderStep("ForceHBE_EvadeMove", Enum.RenderPriority.Last.Value, function()
             hum.Jump = false
-            AP.holdW(K)
-            local ms = movementState()
-            if ms == "dashing" then
-                if (S.lastMovement or 0) > t0 then dashed = true break end -- the evade dash is running
-                -- you got stunned in the middle of a dash of your own: end it, or it blocks the evade
-                local h = rawget(S, "_dashCancelHandler")
-                if type(h) == "function" then pcall(h, false) end
-                ms = movementState()
-            end
-            local down = hum.FloorMaterial ~= Enum.Material.Air and hrp.AssemblyLinearVelocity.Y <= 1
-            if down and (ms == "free_falling" or ms == "jumping") then
-                -- you ARE on the ground, the game's movement state just hasn't heard yet: same event it gets a moment later
-                pcall(function() rawget(S, "MovementStateMachine"):Input(Enum.HumanoidStateType.Landed) end)
-                ms = movementState()
-            end
-            if groundedMS(ms) then
-                if not faceDir then
-                    faceDir = evadePlan(hrp)
-                    if not faceDir then cleanup() return end -- Universal whitelist: not the picked player
-                    -- RANDOM ESCAPE: every evade picks its own heading off the "away" line and its own path shape
-                    -- (AP.makeEvadePath), never the same shape twice in a row if it can help it
-                    baseOff = AP.pickEvadeOffset()
-                    faceDir = CFrame.Angles(0, math.rad(baseOff), 0):VectorToWorldSpace(faceDir)
-                    pathAngle, zigStart = AP.makeEvadePath(settings.zigAngle or AP.ZIG_ANGLE), os.clock()
-                    -- turn away at once: you run FORWARD (W), never backwards; the camera swings round after you
-                    pcall(function() hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + faceDir) end)
-                    AP.lockDirVec, AP.lockDirUntil = faceDir, os.clock() + 0.5
-                    pcall(function()
-                        RunService:BindToRenderStep("ForceHBE_EvadeMove", Enum.RenderPriority.Last.Value, function()
-                            hum.Jump = false
-                            -- (the heading offset + the path swing never turn you more than ~88 deg off the escape line)
-                            local a = math.clamp(pathAngle(os.clock() - zigStart), -88 - baseOff, 88 - baseOff)
-                            local mv = CFrame.Angles(0, math.rad(a), 0):VectorToWorldSpace(faceDir)
-                            hum:Move(mv, false)
-                            AP.lockDirVec = mv
-                            AP.lockDirUntil = math.max(AP.lockDirUntil or 0, os.clock() + 0.3)
-                            AP.noBackKey()
-                        end)
-                    end)
-                end
-                if AP.dash(S) then dashed = true break end
-                RunService.RenderStepped:Wait()
-            else
-                airborne = true
-                RunService.Heartbeat:Wait() -- right after physics: catches the landing in the same frame
-            end
-        end
-        if not dashed then
-            cleanup()
-            if settings.autoEvade then
-                pcall(print, ("[Comp Client] Stun evade skipped: %s, and the game only allows a dash in the first 0.4s of a stun")
-                    :format(airborne and "you were still in the air" or "the dash wasn't ready"))
-            end
-            return
-        end
-        zigStart = os.clock() -- the path starts counting from the real start of the dash
-        task.spawn(blockBuffer)                                  -- hold right-click => block the instant it's allowed
-        -- steer until the dash really ends (at least 0.15s, at most 0.9s); keep the game's cancel-on-keypress out
+            -- (the heading offset + the path swing never turn you more than ~88 deg off the escape line)
+            local a = math.clamp(pathAngle(os.clock() - zigStart), -88 - baseOff, 88 - baseOff)
+            local mv = CFrame.Angles(0, math.rad(a), 0):VectorToWorldSpace(faceDir)
+            hum:Move(mv, false)
+            AP.lockDirVec = mv
+            AP.lockDirUntil = math.max(AP.lockDirUntil or 0, os.clock() + 0.3)
+            AP.noBackKey()
+        end)
+        return true
+    end
+    -- steer a dash that just started until it ends. true = you really got away, false = it went nowhere: try again
+    local function ride()
         local d0 = os.clock()
-        while os.clock() - d0 < 0.9 and (os.clock() - d0 < 0.15 or movementState() == "dashing") do
-            pcall(function() rawget(saberComp, "_janitor"):Remove("DashCancelInputBegan") end)
+        zigStart = d0 -- the path starts counting from the real start of the dash
+        while not E.done and os.clock() - d0 < 0.9 and movementState() == "dashing" do
+            pcall(function() rawget(saberComp, "_janitor"):Remove("DashCancelInputBegan") end) -- (no cancel-on-keypress)
+            if stunned() and mayDash() and hum.WalkSpeed < 15 and os.clock() - d0 >= 0.04 then
+                why = "the game kept slowing the dash down"
+                local h = rawget(saberComp, "_dashCancelHandler")
+                if type(h) == "function" then pcall(h, false) end
+                return false
+            end
             RunService.RenderStepped:Wait()
         end
-        cleanup()
+        return os.clock() - d0 >= 0.25 or not stunned()
+    end
+
+    task.spawn(function()
+        local okRun, errRun = pcall(function()
+            local t0 = os.clock()
+            AP.holdW(K)
+            RunService.Heartbeat:Wait() -- the stun (and its slowdown) has fully started after this
+            while not E.done and not stunned() do
+                if os.clock() - t0 > 0.25 then return end -- the game ignored that stun
+                RunService.Heartbeat:Wait()
+            end
+            local sWait = 0
+            while not E.done and settings.autoEvade and saberStillValid(saberComp) and stunned() and mayDash() do
+                local S = saberComp
+                hum.Jump = false
+                AP.holdW(K)
+                local ms = movementState()
+                if ms == "dashing" then
+                    -- you got stunned in the middle of a dash of your own: end it, or it blocks the evade
+                    local h = rawget(S, "_dashCancelHandler")
+                    if type(h) == "function" then pcall(h, false) end
+                    ms = movementState()
+                elseif ms == "skidding" then
+                    -- same for a skid (C): it would hold you for up to half a second
+                    pcall(function() S.SkidAnimation:Stop(0) end)
+                    ms = movementState()
+                end
+                if hum.FloorMaterial ~= Enum.Material.Air and hrp.AssemblyLinearVelocity.Y <= 1
+                    and (ms == "free_falling" or ms == "jumping") then
+                    -- you ARE on the ground, the game's movement state just hasn't heard yet: same event it gets a moment later
+                    pcall(function() rawget(S, "MovementStateMachine"):Input(Enum.HumanoidStateType.Landed) end)
+                    ms = movementState()
+                end
+                if groundedMS(ms) then
+                    if not aim() then why = "nobody from your Universal whitelist is near you" break end
+                    AP.noBackKey()
+                    if UserInputService:IsKeyDown(Enum.KeyCode.S) and sWait < 4 then
+                        sWait += 1 -- S still counts as held: the dash would go out backwards, give it a frame to let go
+                    elseif AP.dash(S) then
+                        if not E.buffer then E.buffer = true task.spawn(blockBuffer) end -- hold right-click => block the instant it's allowed
+                        if ride() then return end
+                    elseif (rawget(S, "CharacterComponent").Force or 0) < 40 then
+                        why = "not enough Force (a dash needs 40)"
+                    end
+                    RunService.RenderStepped:Wait()
+                else
+                    why = "you were still in the air"
+                    RunService.Heartbeat:Wait() -- right after physics: catches the landing in the same frame
+                end
+            end
+            if not E.done and settings.autoEvade then
+                print(("[Comp Client] Stun evade didn't get out: %s, and the game only allows a dash in the first 0.4s of a stun"):format(why))
+            end
+        end)
+        if not okRun then warn("[ForceHBE] stun evade error: " .. tostring(errRun)) end
+        E.finish() -- ALWAYS clean up
     end)
 end
 
@@ -2758,6 +2934,303 @@ track(RunService.Heartbeat:Connect(function()
 end))
 
 ------------------------------------------------------------------------
+-- ANTI-KICK = KICK COUNTER (removed in v139, back in v142). A kick breaks a block, so when someone is about to
+-- kick you:
+--     1. UNBLOCK at once - nothing left for the kick to break - and
+--     2. MULTI the kicker (dash, cancel into a swing) up to "Anti-kick multis" times, until their kick is over.
+--   While it is on, Auto Parry leaves kicks to it. You go for the kicker's SIDE: a kick's hit box is a cube in
+--   front of them.
+------------------------------------------------------------------------
+AP.kickStatus, AP.kickBusy = "off", false -- (AP.kickStatusSink / AP.kickSwitch are set by the menu)
+do
+-- [player] = when we last answered a kick of theirs: once per kick (kicks have a 2s cooldown). (v142) It
+-- used to remember the animation instead, and when the game plays the same one again, every kick after the first was ignored.
+local answered = setmetatable({}, { __mode = "k" })
+-- pause between two multis: human-looking 0.26-0.34s
+local function counterGap(base) return math.max(base, 0.26 + math.random() * 0.08) end
+
+local function startKickCounter(plr, kickTrk)
+    if AP.kickBusy then return end
+    AP.kickBusy = true
+    answered[plr] = os.clock()
+    task.spawn(function()
+        local haveKeys = type(keypress) == "function" and type(keyrelease) == "function"
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not hrp then AP.kickBusy = false return end
+        AP.kickStatus = "countering " .. plr.Name
+        if AP.kickStatusSink then AP.kickStatusSink() end
+        -- (so an unexpected unblock can always be traced: F9 says who triggered it)
+        pcall(function()
+            local kh = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+            log(("Anti-kick: countering a kick from %s (%.0f studs away) - this lets go of block"):format(
+                plr.Name, kh and (kh.Position - hrp.Position).Magnitude or -1))
+        end)
+
+        local function unblock()
+            pcall(function()
+                saberComp:ProcessInput(true, { name = "BLOCK", inputState = Enum.UserInputState.End })
+            end)
+        end
+        -- 1) UNBLOCK - the very first thing, before anything else can go wrong
+        if combatStateNow() == "blocking" then unblock() end
+
+        -- (v85) FACE THE KICKER FIRST. The dash goes the way you move, but its animation and speed follow
+        -- the way you FACE - so with your back to them the counter came out as a backwards dash. Now you
+        -- are turned to face them on the very first frame (before any dash), and kept facing them every
+        -- frame until the counter ends (after the game's own camera / shift lock, so it can't turn you back).
+        local faceAt
+        local moveDir = hrp.CFrame.LookVector
+        pcall(function()
+            local kh = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+            if not kh then return end
+            faceAt = kh.Position
+            local pos = hrp.Position
+            local flat = Vector3.new(faceAt.X - pos.X, 0, faceAt.Z - pos.Z)
+            if flat.Magnitude > AP.CLOSE_HOLD then -- (v113) not when they're on your head
+                moveDir = flat.Unit
+                hrp.CFrame = CFrame.lookAt(pos, pos + flat)
+                AP.followFacing(0.6)
+            end
+        end)
+        pcall(function()
+            RunService:BindToRenderStep("ForceHBE_CounterMove", Enum.RenderPriority.Last.Value, function()
+                if hum then hum:Move(moveDir, false) end
+                -- the game checks S BEFORE W: S held (backing away) = backwards dash, so let go of it
+                if haveKeys and UserInputService:IsKeyDown(Enum.KeyCode.S) then pcall(keyrelease, 0x53) end
+                -- (v114) camera locked on the kicker too (smooth, Camera turn speed): with shift lock the dash
+                -- follows the camera, so a camera still pointing elsewhere sent the multi dash the wrong way
+                AP.lockOn(plr, 0.3)
+                if faceAt and hrp and hrp.Parent then
+                    local pos = hrp.Position
+                    local flat = Vector3.new(faceAt.X - pos.X, 0, faceAt.Z - pos.Z)
+                    if flat.Magnitude > AP.CLOSE_HOLD then hrp.CFrame = CFrame.lookAt(pos, pos + flat); AP.followFacing(0.4) end
+                end
+            end)
+        end)
+        local K = {}
+        AP.holdW(K) -- (only pressed for you if you aren't holding it yourself, and let go again at the end)
+
+        -- Everything that can fail runs inside pcall, and the clean-up below ALWAYS runs. (Before, one
+        -- error in the middle left "AP.kickBusy" stuck on, which silently disabled Anti-kick for the
+        -- rest of the session - a likely cause of "works sometimes".)
+        local okRun, errRun = pcall(function()
+            -- start from the kicker's already-tracked speed: a far dash-kicker is mid-run on frame one
+            local lastTPos, tVel, lastTime = nil, (plrVelFast[plr] or Vector3.zero), os.clock()
+            -- (v114) multi range back to 7 (as before v104): the multi's own dash closes the last couple of studs
+            local DASH_COST, MELEE = 32 + 8, 7
+            local dashFrames, cancelled, nextMultiAt = 0, false, 0
+            local dashAsked, dashAskAt = false, nil
+            local rushingIn = false -- (v114) is the kicker dashing straight at me right now?
+            -- (v122) "Anti-kick multis" box: stop after this many multis (each dash-cancel swing or plain swing = 1)
+            local swingsOut = 0
+            local maxSwings = math.clamp(math.floor(tonumber(settings.antiKickMultis) or 3), 1, 10)
+            local function sendAttack()
+                pcall(function()
+                    saberComp:ProcessInput(true, { name = "ATTACK", inputState = Enum.UserInputState.Begin })
+                end)
+            end
+            local function faceTarget()
+                -- (v85) always (HBE on too): every dash / swing goes out facing them
+                if not lastTPos or not hrp then return end
+                pcall(function()
+                    local pos = hrp.Position
+                    local flat = Vector3.new(lastTPos.X - pos.X, 0, lastTPos.Z - pos.Z)
+                    if flat.Magnitude > AP.CLOSE_HOLD then hrp.CFrame = CFrame.lookAt(pos, pos + flat); AP.followFacing(0.5) end
+                end)
+            end
+
+            local t0 = os.clock()
+            while os.clock() - t0 < 2.5 and settings.antiKick do
+                if swingsOut >= maxSwings and movementState() ~= "dashing" then break end -- (v122) enough multis
+                local tc = plr.Character
+                local th = tc and tc:FindFirstChild("HumanoidRootPart")
+                local thum = tc and tc:FindFirstChildOfClass("Humanoid")
+                local mh = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                if not th or not thum or thum.Health <= 0 or not mh then break end
+                hrp = mh
+                AP.holdW(K)
+                faceAt = th.Position -- keep facing them as they move
+
+                -- STOP when their kick animation is over (we see it one ping late, so ping is subtracted)
+                local okK, playing, rem = pcall(function()
+                    return kickTrk.IsPlaying, (kickTrk.Length - kickTrk.TimePosition) / math.max(kickTrk.Speed, 0.05)
+                end)
+                if not okK or not playing then break end
+                local remEff = (type(rem) == "number") and (rem - pingEma) or 9
+                if remEff <= 0.05 then break end
+                local canDash, canSwing = remEff >= 0.25, remEff >= 0.1
+                local cs = combatStateNow()
+                if cs == "stunned" then break end              -- the kick got you anyway: stop
+                -- the game puts you straight back into block after a swing while the block button is
+                -- still held - so keep letting go for as long as the counter runs
+                if cs == "blocking" then unblock() end
+
+                -- where they are / are heading
+                local now = os.clock()
+                local dt = math.max(now - lastTime, 1 / 240)
+                lastTime = now
+                if lastTPos then tVel = tVel * 0.4 + ((th.Position - lastTPos) / dt) * 0.6 end
+                lastTPos = th.Position
+                local dist = (Vector3.new(th.Position.X, 0, th.Position.Z) - Vector3.new(mh.Position.X, 0, mh.Position.Z)).Magnitude
+                local lead = math.min(dist / 60, 0.4)
+                -- (v114) DASH-KICKER RUSHING AT YOU: how fast are they coming straight at me?
+                local toMeF = Vector3.new(mh.Position.X - th.Position.X, 0, mh.Position.Z - th.Position.Z)
+                local closingK = (toMeF.Magnitude > 0.1) and Vector3.new(tVel.X, 0, tVel.Z):Dot(toMeF.Unit) or 0
+                rushingIn = closingK > 15
+                -- (what you see of them is one ping old: a dash-sniper has already gone further than drawn)
+                local center = th.Position + tVel * (lead + pingEma * 0.8)
+                -- (v114) THE BACKWARDS-DASH BUG: for someone dashing AT you, "where they'll be" is BEHIND you,
+                -- so the counter dashed you backwards and dodged instead of hitting. Now: rushing in = aim at
+                -- where they ARE, and the aim point may never end up behind you.
+                if rushingIn then center = th.Position end
+                local toC = Vector3.new(center.X - mh.Position.X, 0, center.Z - mh.Position.Z)
+                if toMeF.Magnitude > 0.1 and toC:Dot(-toMeF.Unit) <= 0.5 then center = th.Position end
+                -- aim at their FLANK (the side I'm already on), not the cube in front of them
+                local look = Vector3.new(th.CFrame.LookVector.X, 0, th.CFrame.LookVector.Z)
+                look = look.Magnitude > 0.05 and look.Unit or Vector3.new(0, 0, -1)
+                local right = Vector3.new(th.CFrame.RightVector.X, 0, th.CFrame.RightVector.Z)
+                right = right.Magnitude > 0.05 and right.Unit or Vector3.new(1, 0, 0)
+                local mySide = (right:Dot(Vector3.new(mh.Position.X - th.Position.X, 0, mh.Position.Z - th.Position.Z)) >= 0) and 1 or -1
+                local aimPoint = (dist > 6 and not rushingIn) and (center + right * mySide * 4.5 - look * 1.5) or center
+                local to = Vector3.new(aimPoint.X - mh.Position.X, 0, aimPoint.Z - mh.Position.Z)
+                if to.Magnitude > 0.5 then moveDir = to.Unit end
+
+                local ms = movementState()
+                local sc = saberComp
+                local force = 0
+                if saberStillValid(sc) then
+                    local okF, f = pcall(function() return rawget(rawget(sc, "CharacterComponent"), "Force") end)
+                    force = okF and f or 0
+                end
+                -- a dash can start from "ignited" OR "blocking" (the dash itself cancels block); a swing needs "ignited"
+                local dashReady = (cs == "ignited" or cs == "blocking")
+                local swingReady = (cs == "ignited")
+
+                if ms == "dashing" then
+                    dashFrames += 1
+                    if dashAsked and dashFrames == 1 then
+                        -- a multi dash really started: NOW the pacing gap begins
+                        dashAsked, dashAskAt = false, nil
+                        nextMultiAt = os.clock() + counterGap(0.18)
+                    end
+                    pcall(function() rawget(sc, "_janitor"):Remove("DashCancelInputBegan") end)
+                    -- the dash runs its full length toward the flank; once on them, it becomes a swing
+                    if not cancelled and dashFrames >= 2 and swingReady and dist <= MELEE + 3 and canSwing
+                        and swingsOut < maxSwings then
+                        cancelled = true
+                        faceTarget()
+                        local h = rawget(sc, "_dashCancelHandler")
+                        if type(h) == "function" then pcall(h, true) else sendAttack() end
+                        swingsOut += 1
+                    end
+                else
+                    dashFrames, cancelled = 0, false
+                    local onCd = false
+                    if saberStillValid(sc) then
+                        local okC, v = pcall(function() return rawget(sc, "Cooldowns"):OnCooldown("dash") end)
+                        onCd = okC and v or false
+                    end
+                    if dist > MELEE then
+                        -- (v114) a dash-kicker rushing at you comes to YOU: no dash of your own (that's what made
+                        -- you fly past / away). Stay unblocked, face them, and multi the moment they're in range.
+                        if not rushingIn and dashReady and not onCd and groundedMS(ms) and force >= 32 and canDash then
+                            sendDashInput()                     -- close the gap with a full dash
+                        end
+                    elseif os.clock() >= nextMultiAt and canSwing then
+                        -- RIGHT ON THEM (a plain kick next to you): MULTI until their kick animation is over -
+                        -- W + E dash, cancelled into a swing on the next frames (the "dashing" branch above),
+                        -- over and over, paced like the Parry chase but never slower than 0.2s (the kick
+                        -- window is short). A plain swing is only used when a dash isn't possible right now
+                        -- (dash cooldown / no Force).
+                        -- (v72) WHY IT USED TO SWING: the game only allows a dash while W is really down, and
+                        -- W is pressed the very frame the counter starts - so the first dash was refused,
+                        -- the script then waited a whole multi gap, and by then the kick was nearly over ->
+                        -- plain swings. Now a refused dash is simply asked for again on the next frame, the
+                        -- gap only starts once the dash REALLY started, and a plain swing is used only
+                        -- when you don't have the Force for a dash at all.
+                        -- (safety: if the game keeps refusing the dash for 0.12s+, swing instead so the
+                        -- kick is still answered)
+                        local stuck = dashAsked and dashAskAt and os.clock() - dashAskAt > 0.12
+                        if force >= DASH_COST and haveKeys and not stuck then
+                            if dashReady and not onCd and groundedMS(ms) then
+                                faceTarget()
+                                sendDashInput()
+                                if not dashAsked then dashAskAt = os.clock() end
+                                dashAsked = true
+                            end
+                            nextMultiAt = os.clock()              -- retry next frame until the dash starts
+                        elseif swingReady then
+                            dashAsked, dashAskAt = false, nil
+                            faceTarget()
+                            sendAttack()
+                            swingsOut += 1
+                            nextMultiAt = os.clock() + counterGap(0.15)
+                        end
+                    end
+                end
+                RunService.RenderStepped:Wait()
+            end
+        end)
+        if not okRun then warn("[ForceHBE] kick counter error: " .. tostring(errRun)) end
+
+        -- ALWAYS clean up
+        pcall(function() RunService:UnbindFromRenderStep("ForceHBE_CounterMove") end)
+        AP.dropW(K)
+        AP.kickBusy = false
+        reblockIfHeld() -- still holding block? put it back so you are not left with the saber out
+        AP.kickStatus = settings.antiKick and "ready" or "off"
+        if AP.kickStatusSink then AP.kickStatusSink() end
+    end)
+end
+
+-- ONE place that decides "counter this kick?" - used by the per-frame watcher AND (instantly) by the
+-- AnimationPlayed hook the moment a kick animation starts on anyone
+local function tryCounterKick(plr)
+    if not settings.antiKick or AP.kickBusy then return end
+    -- (v92) "Anti-kick only": anyone ticked = ONLY those players' kicks are countered (none ticked = all)
+    local akl = settings.whitelist.antiKickOnly
+    if akl and next(akl) ~= nil and not akl[plr.UserId] then return end
+    if not uniPicked(plr) then return end -- (v101) Universal whitelist
+    -- (v82) only while you're actually in a fight: saber ignited (ignited / blocking / parrying / swinging).
+    -- Sheathed, unequipped, or just walking around = Anti-kick never moves you.
+    local csK = combatStateNow()
+    if csK ~= "ignited" and csK ~= "blocking" and csK ~= "parrying" and csK ~= "swinging" then return end
+    local me = LocalPlayer.Character
+    local mh = me and me:FindFirstChild("HumanoidRootPart")
+    if not mh then return end
+    local st = swingState[plr]
+    if st and st.isKick and os.clock() - (answered[plr] or -9) > 1.6 then
+        local eta, trk = assessThreat(plr, mh, true)
+        if eta and trk == st.trk then startKickCounter(plr, trk) end
+    end
+end
+-- instant path: refresh the blade/animation state (dt 0 = no velocity update) and decide right now
+AP.onKick = function(plr)
+    if not settings.antiKick or AP.kickBusy then return end
+    local me = LocalPlayer.Character
+    local mh = me and me:FindFirstChild("HumanoidRootPart")
+    if not mh then return end
+    pcall(updateSwings, mh, 0)
+    tryCounterKick(plr)
+end
+-- per-frame path (covers everything the instant path missed)
+track(RunService.Heartbeat:Connect(function()
+    if not settings.antiKick or AP.kickBusy then return end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then tryCounterKick(plr) end
+    end
+end))
+function AP.setAntiKick(on)
+    settings.antiKick = on
+    if AP.kickSwitch then AP.kickSwitch(on, true) end
+    AP.kickStatus = on and "ready" or "off"
+    if AP.kickStatusSink then AP.kickStatusSink() end
+end
+end
+
+------------------------------------------------------------------------
 -- PERFECT TRADE: you're blocking, an opponent's swing LANDS on your block, and while they're still finishing
 -- that swing you answer with ONE multi (dash cancelled into a swing) straight at them, then your block goes
 -- back up if you're still holding it. (v139) Only when it's a sure hit, see AP.tradeCheck; otherwise you just
@@ -2871,7 +3344,7 @@ do
             local moveDir, why
             local okT, errT = pcall(function()
                 if delay and delay > 0 then task.wait(delay) end
-                if not settings.perfectTrade or chaseBusy or combatStateNow() ~= "blocking" then return end
+                if not settings.perfectTrade or AP.kickBusy or chaseBusy or combatStateNow() ~= "blocking" then return end
                 local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
                 -- steer at them; Aim assist ON also turns you + the camera (OFF: your own aim is never touched)
                 local function aim()
@@ -2951,7 +3424,7 @@ do
     end
 
     local function tryTrade()
-        if not settings.perfectTrade or tradeBusy or chaseBusy then return end
+        if not settings.perfectTrade or tradeBusy or AP.kickBusy or chaseBusy then return end
         -- built for multi spam on your block: a new trade can follow 0.15s after the last one, and a hit 0.04s after
         -- your block went back up already counts (only the block pose itself at block start doesn't)
         if os.clock() - lastTrade < 0.15 then return end
@@ -3013,8 +3486,7 @@ end
 -- Auto Evade, EARLY trigger: hook the exact spot where the server's stun message arrives
 -- (Lightsaber:HandleSignal, request 15) and start the evade right there - before the game
 -- has even finished switching to its Stunned state - instead of waiting to notice the
--- state change. doEvade waits one frame before dashing, so the stun has fully started by
--- then.
+-- state change. doEvade gets ready at once and dashes one frame later, when the stun has fully started.
 local function installEvadeHook()
     local env = (getgenv and getgenv()) or _G
     -- each run points the hook at ITS doEvade/settings
@@ -4808,7 +5280,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v141"
+hint.Text = "Ctrl+H = hide  |  v142"
 hint.Parent = frame
 
 -- Corner resize grip (drag bottom-right corner to resize)
@@ -5182,6 +5654,10 @@ makeSwitch(310, "Parry follows ping", settings.pingAdjust, function(on) settings
 -- force-dashing straight at you, so it can also spend a parry on a plain dash
 makeSwitch(320, "Dash guard (high ping)", settings.dashGuard, function(on) settings.dashGuard = on end, "dashGuard")
 -- when you get stunned: instantly hold S + dash backwards (Force needed - Infinite Force helps)
+-- Anti-kick: toggle it here or with its key
+AP.kickSwitch = makeSwitch(220, "Anti-kick (counter)", settings.antiKick, function(on)
+    if on ~= settings.antiKick then AP.setAntiKick(on) end
+end, "antiKick")
 makeSwitch(200, "Stun evade", settings.autoEvade, function(on)
     settings.autoEvade = on
     if on then installEvadeHook() end -- early trigger (the 2s self-heal keeps retrying if the saber isn't found yet)
@@ -5269,6 +5745,29 @@ function KB.makeRow(order, labelText, settingKey)
         end)
     end)
 end
+KB.makeRow(230, "Anti-kick key", "antiKickKey")
+KB.add(function() return settings.antiKickKey end, function()
+    AP.setAntiKick(not settings.antiKick)
+    if AP.toast then AP.toast("Anti-kick", settings.antiKick) end
+end)
+-- tick players here and Anti-kick ONLY counters their kicks (nobody ticked = everyone)
+makeWhitelist(245, "Anti-kick only (none = all)", "antiKickOnly", "Pick")
+do
+    -- small status line: off / ready / countering <player>
+    local st = Instance.new("TextLabel")
+    st.Size = UDim2.new(1, -16, 0, 14)
+    st.LayoutOrder = 240
+    st.BackgroundTransparency = 1
+    st.Font = Enum.Font.Gotham
+    st.TextSize = 10
+    st.TextColor3 = COLORS.sub
+    st.TextXAlignment = Enum.TextXAlignment.Left
+    st.TextTruncate = Enum.TextTruncate.AtEnd
+    st.Parent = content
+    AP.kickStatusSink = function() st.Text = "  anti-kick: " .. AP.kickStatus end
+    AP.kickStatusSink()
+end
+
 -- number boxes (type a value, press Enter or click away)
 local function makeNumberBox(y, labelText, key, minV, maxV)
     local row = makeRow(y, labelText)
@@ -5328,6 +5827,8 @@ makeNumberBox(1560, "Camera turn speed (4-60)", "camTurnSpeed", 4, 60)
 makeNumberBox(330, "Parry timing (ms)", "parryOffset", -500, 500)
 -- how wide the Stun evade zig-zag swings (degrees): lower = ends up FARTHER away, higher = harder to chase
 makeNumberBox(210, "Evade zig-zag (deg)", "zigAngle", 0, 80)
+-- how many multis Anti-kick does per kick (then it stops)
+makeNumberBox(235, "Anti-kick multis (1-10)", "antiKickMultis", 1, 10)
 -- how picky Auto Parry is about what counts as a hit: lower = parries more, higher = only clear hits
 makeNumberBox(300, "Parry strictness (0-100)", "parryStrict", 0, 100)
 -- after your parry / kick stuns someone: circle them and multi until their stun ends (no tuning needed)
@@ -5382,7 +5883,7 @@ do
                 "Running the script again replaces the old copy, so you never get doubles.",
             } },
             { "Before you start", {
-                "Equip and ignite your lightsaber. Auto Parry, Stun evade, Parry chase, Perfect trade and the Infinite Parry/Kicks all find your saber by themselves. If one does nothing, unequip and re-equip it and wait a couple of seconds.",
+                "Equip and ignite your lightsaber. Auto Parry, Stun evade, Parry chase, Perfect trade, Anti-kick and the Infinite Parry/Kicks all find your saber by themselves. If one does nothing, unequip and re-equip it and wait a couple of seconds.",
                 "Turn on **Infinite Force** if you use Stun evade or Parry chase, because their dashes cost Force.",
                 "Press {{F9}} to open the Roblox console. The script prints what it found and what is still ON there.",
             } },
@@ -5443,10 +5944,10 @@ do
                 "Wasting parries? Try 70 to 80. Getting hit through it? Try 40 to 50.",
             } },
             { "Team check", {
-                "ONE switch for every feature (top of COMBAT, under the Universal whitelist). ON: Auto Parry, Perfect trade, Parry chase and Stun evade never react to your teammates, and ESP only shows enemies. Your side is your Roblox team or the game's Jedi/Sith alignment.",
+                "ONE switch for every feature (top of COMBAT, under the Universal whitelist). ON: Auto Parry, Anti-kick, Perfect trade, Parry chase and Stun evade never react to your teammates, and ESP only shows enemies. Your side is your Roblox team or the game's Jedi/Sith alignment.",
             } },
             { "Parry only", {
-                "Parry only: click Pick, search a name and tick it. When anyone is ticked, Auto Parry and Perfect trade ONLY react to those players and ignore everyone else.",
+                "Parry only: click Pick, search a name and tick it. When anyone is ticked, Auto Parry, Anti-kick and Perfect trade ONLY react to those players and ignore everyone else.",
                 "Nobody ticked = they react to everyone (the normal way). Untick everyone to go back to that.",
             } },
             { "Dash guard (high ping)", {
@@ -5456,7 +5957,7 @@ do
             { "Stun evade", {
                 "The moment you get stunned, the script turns you round to face AWAY from your attacker (character and camera), then does a FORWARD (W) dash - never a backwards S dash. While you run, you and the camera face the way you're going; the camera is handed back when the dash ends.",
                 "Every evade is different: the heading is random (straight, a diagonal or a wide side-step, left or right) and so is the path shape (fake-and-cut, triple cut, arc, late cut or small wobble), never the same shape twice in a row if it can help it.",
-                "The game only allows a dash in the first {{0.4}} seconds of a stun. Stunned in the air? It dashes in the very frame you land. If you land too late for that, it gives up at once instead of dashing after the stun is already over ({{F9}} says so).",
+                "The game only allows a dash in the first {{0.4}} seconds of a stun. Stunned in the air? It dashes in the very frame you land. It checks that the dash really got you moving and tries again if it did not, for as long as the game allows it ({{F9}} says why if it could not get out).",
                 "Needs about 40 Force (Infinite Force covers it). A dash is capped at about 30 studs, and the game does not allow a second dash or a jump during a stun.",
             } },
             { "Evade zig-zag (deg)", {
@@ -5471,6 +5972,13 @@ do
                 "{{F9}} prints one line per chase: real hits / swings, how much stun was left when your parry ended, your ping and why it stopped.",
                 "**Parry chase key** turns it on / off. Click the box, then press a key, combo or mouse button. Esc cancels, Backspace = None.",
                 "**Chase only (none = all):** tick players and the chase ONLY goes after them. **Team check** ON = never your own side. Needs 40 Force per multi (Infinite Force covers it).",
+            } },
+            { "Anti-kick (counter)", {
+                "Someone starts a kick at you: it lets go of block (a kick breaks blocks), turns you to face them and multis them before the kick lands. Then your block goes back up if you're still holding it. While it's on, Auto Parry leaves kicks alone.",
+                "It answers kicks from about {{9}} studs (a bit more on high ping or if they walk in), and dash-kicks from up to about {{50}} studs, forwards or backwards. Kicks aimed at someone else are ignored.",
+                "Toggle it with its switch or its key. The default key is {{Right Ctrl}}; click the {{Anti-kick key}} box to change it.",
+                "{{Anti-kick multis}} = how many multis it does per kick (default {{3}}). {{Anti-kick only}} = tick players and it only answers their kicks.",
+                "The small line under it says {{ready}}, {{off}} or who it is countering.",
             } },
             { "Perfect trade (block, then multi)", {
                 "While you block and an opponent's swing LANDS on your block, you answer with ONE multi straight at them while they're still finishing that swing. Then your block goes back up if you're still holding it.",
@@ -5536,9 +6044,9 @@ do
                 "Kick timing gets marginal around 250 ms and above.",
             } },
             { "Whitelists and teams", {
-                "Each feature has its own list (Parry only, Chase only, ESP), so ticking someone in one does not affect the others.",
-                "Parry only and Chase only are pick lists: ticked players are the ONLY ones it acts on. The ESP whitelist skips whoever is ticked.",
-                "Universal whitelist (top of COMBAT): tick one or more players and every feature (ESP, Auto Parry, Perfect trade, Parry chase, Stun evade) only acts on them. Click a ticked name again to untick it; nobody ticked = everyone again. Stun evade only goes off when a picked player is near you. It works on top of each feature's own list.",
+                "Each feature has its own list (Parry only, Anti-kick only, Chase only, ESP), so ticking someone in one does not affect the others.",
+                "Parry only, Anti-kick only and Chase only are pick lists: ticked players are the ONLY ones it acts on. The ESP whitelist skips whoever is ticked.",
+                "Universal whitelist (top of COMBAT): tick one or more players and every feature (ESP, Auto Parry, Anti-kick, Perfect trade, Parry chase, Stun evade) only acts on them. Click a ticked name again to untick it; nobody ticked = everyone again. Stun evade only goes off when a picked player is near you. It works on top of each feature's own list.",
             } },
         } },
     }
@@ -6279,6 +6787,7 @@ local function cleanup()
     settings.autoEvade = false
     settings.parryChase = false
     settings.perfectTrade = false
+    settings.antiKick = false
     settings.esp = false
     -- (v132) candy cane ESP + Sabacc panel cleaned up on re-run
     settings.caneESP = false
