@@ -2540,8 +2540,9 @@ end
 --     * a swing only comes out of the "ignited" state: after your parry / your last swing has ended
 --     * hits are found on YOUR screen (blade rays against the opponent you SEE), then sent to the server
 --   So the chase:
---     1. lets your parry animation play out completely. Meanwhile it already walks round them (close), or
---        skids / dashes after them (they evaded), so the first swing goes out the moment the parry ends
+--     1. lets your parry animation play out completely (v143: no dash during it either, the dash animation
+--        covers it up and it looked cut short). It only faces them and walks; the first dash goes out in the
+--        very frame the parry is over. Only dashes (E), never a skid (C)
 --     2. circles them on THEIR left as you see them, at a steady distance, facing them: dash, swing, dash, swing
 --     3. only starts a swing that still connects before their stun is over FOR THE SERVER (= the end you see
 --        minus your round trip), and at that moment stops dead: no new swing, and a swing that hasn't
@@ -2551,6 +2552,10 @@ AP.STUN_PARRIED, AP.STUN_KICKED = 1.2, 1.0 -- CombatConstants.TIME.STUN / STUN_K
 AP.CHASE_R = 3.6         -- studs: how close it circles
 AP.CHASE_REACH = 5.2     -- studs: a swing sent from here connects
 AP.CHASE_SAFE = 0.01     -- s: spare time on top of the round trip before the stun really ends
+-- (v143) THE PACE: super fast, but still what fast hands could do. (It used to click 0.03s after the dash.)
+AP.CHASE_CLICK = { 0.05, 0.08 } -- s from a dash to the click that turns it into a swing
+AP.CHASE_GAP = { 0.25, 0.30 }   -- s from one swing to the next, at least
+function AP.between(r) return r[1] + math.random() * (r[2] - r[1]) end
 AP.quickHit, AP.quickEnd = 0.18, 0.80 -- where in the dash-swing animation it connects / ends (LEARNED from your own swings)
 AP.stunOf = {}           -- [player] = the stun they're in: { trk, seen, t0 (when it began), last, tp }
 
@@ -2649,19 +2654,6 @@ function AP.dash(S)
     pcall(function() rawget(S, "_janitor"):Remove("DashCancelInputBegan") end)
     return true
 end
--- the skid (C): starts at 85 studs/s, so it catches somebody who is dashing away at 60. Costs 25 Force, and a
--- swing out of it is a quick one, like out of a dash. But it can't be steered or stopped, so only when it doesn't
--- slide past them: room = how far away they'll be by then
-function AP.skid(S, room)
-    local ok, can = pcall(function()
-        local t = S.Animations.Skid[1].Length / 1.75 -- how long it lasts; it averages 61 studs/s over that time
-        return t > 0.05 and t * 61 <= room and movementState() == "idle_m" and not rawget(S, "Cooldowns"):OnCooldown("skid")
-            and rawget(S, "CharacterComponent").Force >= 25
-    end)
-    if not ok or not can then return false end
-    pcall(function() S:ProcessInput(true, { name = "SKID", inputState = Enum.UserInputState.Begin }) end)
-    return movementState() == "skidding"
-end
 -- the dash only counts "is W down": hold it, and remember if it was the script that pressed it
 function AP.holdW(K)
     if type(keypress) ~= "function" or UserInputService:IsKeyDown(Enum.KeyCode.W) then return end
@@ -2678,6 +2670,7 @@ function AP.runChase(plr, e, dur, C)
     local move, hum
     local lastP, vel, lastT = nil, Vector3.zero, os.clock()
     local dashT, farT, refusedT = 0, nil, nil
+    local click, gap = AP.between(AP.CHASE_CLICK), AP.between(AP.CHASE_GAP) -- (new ones for every multi)
     RunService:BindToRenderStep("ForceHBE_ChaseMove", Enum.RenderPriority.Last.Value, function()
         if hum and move then hum:Move(move, false) end
         AP.noBackKey()
@@ -2712,8 +2705,6 @@ function AP.runChase(plr, e, dur, C)
         local dist = to.Magnitude
         C.d0 = C.d0 or dist
         if dist > math.max(R + 3, C.d0 + 2) then C.evaded = true end
-        local fleeing = dist > 0.5 and vel:Dot(to.Unit) > 30         -- dashing away right now (a dash lasts 0.5s)
-        if fleeing then C.fleeT = C.fleeT or now end
         if dist > 0.5 then
             local d = to.Unit
             local toLeft = Vector3.new(d.Z, 0, -d.X)               -- your left while facing them
@@ -2729,7 +2720,7 @@ function AP.runChase(plr, e, dur, C)
                 if ms == "dashing" then move = move * math.clamp(26 / math.max(hum.WalkSpeed, 1), 0.3, 1) end
             end
         end
-        if ms == "skidding" then move = nil end                    -- (the game locks your direction in a skid)
+        if ms == "skidding" then move = nil end                    -- (you pressed C yourself: the game locks your direction)
         AP.lockOn(plr, 0.25)                                       -- character + camera on them
         AP.holdW(C)
 
@@ -2753,42 +2744,33 @@ function AP.runChase(plr, e, dur, C)
         if ms == "dashing" then
             pcall(function() rawget(S, "_janitor"):Remove("DashCancelInputBegan") end)
             -- the click: dash becomes the swing, once you're in reach and it still connects in time
-            if cs == "ignited" and dist <= REACH and live >= toHit and now - dashT >= 0.03
-                and now - (S.lastAttack or 0) >= 0.15 then
+            if cs == "ignited" and dist <= REACH and live >= toHit and now - dashT >= click
+                and now - (S.lastAttack or 0) >= gap then
                 local h = rawget(S, "_dashCancelHandler")
                 if type(h) == "function" then
                     pcall(function() mh.CFrame = CFrame.lookAt(mh.Position, mh.Position + to) end)
                     C.swings += 1
                     pcall(h, true)
+                    click, gap = AP.between(AP.CHASE_CLICK), AP.between(AP.CHASE_GAP)
                 end
             end
-        elseif ms == "skidding" then
-            if cs == "blocking" and dist <= REACH + 2 then
-                pcall(function() S:ProcessInput(true, { name = "BLOCK", inputState = Enum.UserInputState.End }) end)
-            elseif cs == "ignited" and dist <= REACH and live >= toHit and now - (S.lastAttack or 0) >= 0.15 then
-                C.swings += 1
-                pcall(function() S:ProcessInput(true, { name = "ATTACK", inputState = Enum.UserInputState.Begin }) end)
-            end
-        elseif AP.dashReady(S) and cs ~= "kicking" then
+        elseif AP.dashReady(S) and cs ~= "kicking" and cs ~= "parrying" then
             local go
             if not near then
-                -- they evaded: go after them right away, if there's time to get there and hit. (The game allows a dash
-                -- during your parry and during a swing, so nothing has to be waited out or cut short for it)
-                local arrive = math.max((dist - REACH) / 60, busy)
+                -- they evaded: go after them (during a swing too, the game allows that), if there's time to get there and hit
+                local arrive = math.max((dist - REACH) / 60, busy, click)
                 if live >= arrive + toHit then
                     go = now - farT >= 0.05
                 elseif busy <= 0 then
                     return "too far away for the stun that's left"
                 end
             else
-                -- next to them: dash just before you're free to swing, so the swing goes out the first moment it can
-                -- (holding block: your guard comes up in between and would end an early dash, so dash right after)
-                local early = (userHoldsBlock() and cs ~= "swinging") and 0 or 0.06
-                go = busy <= early and live >= busy + toHit + 0.034 and (cs ~= "swinging" or C.landed)
+                -- next to them: right after your parry, or just before your swing ends, so that the click comes the
+                -- first moment you can swing again and `gap` has passed
+                local wait = math.max(busy, gap - (now - (S.lastAttack or 0)))
+                go = wait <= click and live >= math.max(wait, click) + toHit and (cs ~= "swinging" or C.landed)
             end
-            if go and not near and fleeing and AP.skid(S, dist + math.max(0.5 - (now - C.fleeT), 0) * 60 + 3) then
-                refusedT = nil                                     -- they're still dashing away: skid, it's faster
-            elseif go then
+            if go then
                 if AP.dash(S) then dashT, refusedT = now, nil else refusedT = refusedT or now end
             end
         elseif cs == "ignited" and dist <= REACH - 0.6 and live >= toHit * 2 and groundedMS(ms)
@@ -5280,7 +5262,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v142"
+hint.Text = "Ctrl+H = hide  |  v143"
 hint.Parent = frame
 
 -- Corner resize grip (drag bottom-right corner to resize)
@@ -5965,10 +5947,10 @@ do
                 "Lower = straighter, so you end up FARTHER away. Higher = harder to chase but you travel less distance.",
             } },
             { "Parry chase (multi)", {
-                "After your parry (or kick) stuns someone, you circle them on their left side and multi: dash, swing, dash, swing, always facing them. If they evade, you dash after them first.",
-                "Your parry animation is never cut short. While it plays you already walk round them (or dash after them), so the first swing goes out the moment it ends.",
+                "After your parry (or kick) stuns someone, you circle them on their left side and multi: dash, swing, dash, swing, always facing them, about 3 multis a second. If they evade, you dash after them first.",
+                "Your parry animation always plays to the end, with no dash on top of it. While it plays you only face them and walk round them; the first dash goes out in the very frame it is over. It only uses dashes ({{E}}), never a skid ({{C}}).",
                 "It stops dead the moment their stun is over: no new swing, and a swing that hasn't connected yet is ended, so there's nothing for them to parry. Your ping is taken off, because the server ends their stun before you see it.",
-                "How many hits: a parry stun is always {{1.2}} seconds, and your own parry animation uses up part of it. Expect {{2}} hits, {{3}} when your parry ends early. Someone who evades right away: usually {{1}}, sometimes 2 or 3. **More hits:** in the GAME's settings (Gameplay) there is \"Multi-Target Parry\". One of its two positions makes your parry end the moment it lands, which leaves more of their stun. Try both and compare the F9 lines.",
+                "How many hits: a parry stun is always {{1.2}} seconds, and your own parry animation uses up part of it. Expect {{2}} hits, {{3}} when your parry ends early. Someone who evades right away: usually {{1}}, sometimes 2, and none if your parry ends late. **More hits:** in the GAME's settings (Gameplay) there is \"Multi-Target Parry\". One of its two positions makes your parry end the moment it lands, which leaves more of their stun. Try both and compare the F9 lines.",
                 "{{F9}} prints one line per chase: real hits / swings, how much stun was left when your parry ended, your ping and why it stopped.",
                 "**Parry chase key** turns it on / off. Click the box, then press a key, combo or mouse button. Esc cancels, Backspace = None.",
                 "**Chase only (none = all):** tick players and the chase ONLY goes after them. **Team check** ON = never your own side. Needs 40 Force per multi (Infinite Force covers it).",
