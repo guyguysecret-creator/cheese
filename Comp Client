@@ -3298,7 +3298,7 @@ do
                     o.gui.Enabled = settings.espInfo
                     if settings.espInfo then
                         local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
-                        o.name.Text = ("%s  %dm"):format(plr.DisplayName ~= "" and plr.DisplayName or plr.Name, math.floor(dist))
+                        o.name.Text = ("%s  %dm"):format(plr.Name, math.floor(dist))
                         o.fill.Size = UDim2.fromScale(frac, 1)
                         o.fill.BackgroundColor3 = Color3.fromHSV(frac * 0.33, 0.85, 0.95) -- green -> red
                         o.pct.Text = ("%d%%"):format(math.floor(frac * 100 + 0.5))
@@ -4808,7 +4808,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v140"
+hint.Text = "Ctrl+H = hide  |  v141"
 hint.Parent = frame
 
 -- Corner resize grip (drag bottom-right corner to resize)
@@ -5048,7 +5048,7 @@ local function makeWhitelist(order, labelText, listName, btnWord, single)
             local names = {}
             for uid in pairs(wl) do
                 local p = Players:GetPlayerByUserId(uid)
-                names[#names + 1] = p and (p.DisplayName ~= "" and p.DisplayName or p.Name) or ("id " .. tostring(uid))
+                names[#names + 1] = p and p.Name or ("id " .. tostring(uid))
             end
             table.sort(names)
             lbl.Text = #names > 0 and (labelText .. ": " .. table.concat(names, ", ")) or (labelText .. " (none = all)")
@@ -5070,8 +5070,8 @@ local function makeWhitelist(order, labelText, listName, btnWord, single)
             if plr ~= LocalPlayer and not table.find(players, plr) then players[#players + 1] = plr end
         end
         for i, plr in ipairs(players) do
-            local nm = plr.DisplayName ~= "" and plr.DisplayName or plr.Name
-            if q == "" or plr.Name:lower():find(q, 1, true) or nm:lower():find(q, 1, true) then
+            local nm = plr.Name
+            if q == "" or plr.Name:lower():find(q, 1, true) then
                 local on = wl[plr.UserId] == true
                 local b = Instance.new("TextButton")
                 b.Size = UDim2.new(1, -4, 0, 20)
