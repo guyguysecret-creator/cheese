@@ -79,7 +79,6 @@ local settings = {
     sabaccAssist = false,  -- (v132) Sabacc: tells you the best move while you play at a Dormitory table
     teamCheck = false,     -- (v125) ONE team check for every feature: ON = never act on your own team
     parryChaseKey = "None", -- key that toggles Parry chase (set it in the panel)
-    chaseStopKey = "MB2",  -- (v100) key that STOPS a running chase (default right-click)
     autoEvade = false,     -- when you get stunned: turn to face away, then a FORWARD (W) dash, faster than human timing
     camTurnSpeed = 12,     -- (v108) how fast the camera turns when the script takes it over (higher = snappier, 60 = instant)
     zigAngle = 50,         -- Stun evade: how wide the zig-zag swings, in degrees (lower = farther away, easier to follow)
@@ -2510,7 +2509,6 @@ function AP.runChase(plr, e, dur, C)
     while true do
         local now = os.clock()
         if not settings.parryChase then return "switched off" end
-        if AP.chaseStop then return "you pressed the stop key" end
         local S = saberComp
         if not saberStillValid(S) then return "saber gone" end
         local me, tc = LocalPlayer.Character, plr.Character
@@ -2572,7 +2570,6 @@ function AP.runChase(plr, e, dur, C)
             busy = 0.3
         elseif not C.free then
             C.free = left                                          -- your parry is over: this much stun was left
-            AP.chaseStopArmed, AP.chaseStartT = true, now          -- from here on the stop key counts
         end
         local near = dist <= R + 3
         if near then farT = nil else farT = farT or now end
@@ -2633,7 +2630,6 @@ local chaseBusy = false
 local function startChase(plr, e, dur) -- returns true if a chase started
     if chaseBusy then return false end
     chaseBusy, AP.chasing = true, true
-    AP.chaseStop, AP.chaseStopArmed = false, false
     task.spawn(function()
         local C = { swings = 0, hits = 0, t0 = os.clock(), la = (saberComp and saberComp.lastAttack) or 0, landed = true }
         local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
@@ -2652,7 +2648,7 @@ local function startChase(plr, e, dur) -- returns true if a chase started
         end
         if hum and turn ~= nil then pcall(function() hum.AutoRotate = turn end) end
         AP.dropW(C)
-        chaseBusy, AP.chasing, AP.chaseStop, AP.chaseStopArmed = false, false, false, false
+        chaseBusy, AP.chasing = false, false
         if not ok then warn("[ForceHBE] parry chase error (cleaned up, next chase will work): " .. tostring(why)) end
         pcall(print, ("[Comp Client] Chase on %s: %d hits / %d swings | %s | their stun left when your parry ended: %.2fs | ping %d ms | stopped: %s")
             :format(plr.Name, C.hits, C.swings, C.evaded and "evaded" or "stayed", C.free or 0, math.floor(AP.rtt() * 1000 + 0.5), tostring(why)))
@@ -4812,7 +4808,7 @@ hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Right
 hint.TextColor3 = COLORS.sub
-hint.Text = "Ctrl+H = hide  |  v139"
+hint.Text = "Ctrl+H = hide  |  v140"
 hint.Parent = frame
 
 -- Corner resize grip (drag bottom-right corner to resize)
@@ -5338,12 +5334,6 @@ makeNumberBox(300, "Parry strictness (0-100)", "parryStrict", 0, 100)
 local parryChaseSwitch = makeSwitch(340, "Parry chase (multi)", settings.parryChase, function(on) settings.parryChase = on end, "parryChase")
 -- keybind that toggles Parry chase on/off (click the box, press a key / combo / mouse button)
 KB.makeRow(350, "Parry chase key", "parryChaseKey")
--- press this during a chase to stop it right there (default right-click). Ignored while your parry is still
--- playing and for 0.3s after, so a block you were already pressing doesn't cancel it.
-KB.makeRow(355, "Chase stop key", "chaseStopKey")
-KB.add(function() return settings.chaseStopKey end, function()
-    if chaseBusy and AP.chaseStopArmed and os.clock() - (AP.chaseStartT or 0) > 0.3 then AP.chaseStop = true end
-end)
 KB.add(function() return settings.parryChaseKey end, function()
     settings.parryChase = not settings.parryChase
     if parryChaseSwitch then parryChaseSwitch(settings.parryChase, true) end
@@ -5479,7 +5469,7 @@ do
                 "It stops dead the moment their stun is over: no new swing, and a swing that hasn't connected yet is ended, so there's nothing for them to parry. Your ping is taken off, because the server ends their stun before you see it.",
                 "How many hits: a parry stun is always {{1.2}} seconds, and your own parry animation uses up part of it. Expect {{2}} hits, {{3}} when your parry ends early. Someone who evades right away: usually {{1}}, sometimes 2 or 3. **More hits:** in the GAME's settings (Gameplay) there is \"Multi-Target Parry\". One of its two positions makes your parry end the moment it lands, which leaves more of their stun. Try both and compare the F9 lines.",
                 "{{F9}} prints one line per chase: real hits / swings, how much stun was left when your parry ended, your ping and why it stopped.",
-                "**Parry chase key** turns it on / off. **Chase stop key** (default {{MB2}}, right-click) stops a running chase on the spot; it's ignored while your parry is still playing. Click a box, then press a key, combo or mouse button. Esc cancels, Backspace = None.",
+                "**Parry chase key** turns it on / off. Click the box, then press a key, combo or mouse button. Esc cancels, Backspace = None.",
                 "**Chase only (none = all):** tick players and the chase ONLY goes after them. **Team check** ON = never your own side. Needs 40 Force per multi (Infinite Force covers it).",
             } },
             { "Perfect trade (block, then multi)", {
